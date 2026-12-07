@@ -976,9 +976,13 @@ pub fn set_profile_mode(paths: &SameKitPaths, profile: &str, local_only: bool) -
 pub struct ConnectOptions {
     pub remote: Option<String>,
     pub repo_name: String,
+    /// When connecting on an uninitialized machine, initialize as a work computer
+    /// (`shared,work`, default `work`) when true, or personal (`shared,personal`, default `shared`) when false.
+    pub default_work_preset: bool,
 }
 
 /// Connect this machine's `~/.samekit/store` to a private Git remote:
+/// - Auto-initializes `~/.samekit/` if `samekit init` has not been run yet
 /// - Uses `--remote <url>` if provided, or auto-finds/creates `<gh-user>/<repo_name>` via GitHub CLI (`gh`)
 /// - Safely merges unrelated local + remote histories without clobbering existing items
 /// - Auto-enables Git mode for any active non-shared profile (e.g. `personal`) already populated in the remote repo
@@ -988,6 +992,30 @@ pub fn connect_git_remote(
     secrets: &dyn SecretStore,
     opts: ConnectOptions,
 ) -> Result<ConnectReport> {
+    if !paths.machine_config.is_file() {
+        let (active_profiles, default_profile) = if opts.default_work_preset {
+            (
+                vec!["shared".to_string(), "work".to_string()],
+                "work".to_string(),
+            )
+        } else {
+            (
+                vec!["shared".to_string(), "personal".to_string()],
+                "shared".to_string(),
+            )
+        };
+        init_samekit(
+            paths,
+            InitOptions {
+                remote: None,
+                active_profiles,
+                default_profile,
+                harnesses: Vec::new(),
+                machine_name: None,
+            },
+        )?;
+    }
+
     let mut machine = load_machine_config(&paths.machine_config)?;
 
     let (remote_url, created_repo) = match opts.remote {

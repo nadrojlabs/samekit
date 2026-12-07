@@ -15,6 +15,7 @@ use samekit::sync::{
     ConnectOptions, InitOptions,
 };
 use samekit::watch::run_watch;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -150,7 +151,7 @@ enum Commands {
         action: HarnessCommands,
     },
 
-    /// Connect to a private Git repo (auto-detects GitHub CLI `gh` or accepts `--remote <url>`)
+    /// Connect to a private Git repo (auto-initializes on fresh machines, auto-detects `gh` or accepts `--remote <url>`)
     Connect {
         /// Private Git repository URL (if omitted, uses `gh` to find or create `<user>/samekit-store`)
         #[arg(long)]
@@ -158,6 +159,12 @@ enum Commands {
         /// Repository name to find or create under your GitHub account when `--remote` is omitted
         #[arg(long, default_value = "samekit-store")]
         repo_name: String,
+        /// Initialize this fresh computer as a work machine (`shared,work`, default `work`) without prompting
+        #[arg(long, conflicts_with = "personal")]
+        work: bool,
+        /// Initialize this fresh computer as a personal machine (`shared,personal`, default `shared`) without prompting
+        #[arg(long, conflicts_with = "work")]
+        personal: bool,
         /// Only check whether GitHub CLI (`gh`) is installed and signed in
         #[arg(long)]
         check: bool,
@@ -797,6 +804,8 @@ fn main() -> Result<()> {
         Commands::Connect {
             remote,
             repo_name,
+            work,
+            personal,
             check,
         } => {
             if check {
@@ -815,14 +824,52 @@ fn main() -> Result<()> {
                     println!("GitHub CLI (`gh`) not installed. Pass `--remote <url>` to connect.");
                 }
             } else {
+                let mut use_work_preset = work;
+                if !paths.machine_config.is_file()
+                    && !work
+                    && !personal
+                    && !cli.json
+                    && std::io::stdin().is_terminal()
+                {
+                    println!("First-time setup on this computer. Choose your profile preset:");
+                    println!("  [1] Personal computer (shared + personal, default: shared)");
+                    println!("  [2] Work computer (shared + work, new items stay local in work)");
+                    print!("Choose [1/2] (default 1): ");
+                    let _ = std::io::stdout().flush();
+                    let mut input = String::new();
+                    if std::io::stdin().read_line(&mut input).is_ok() {
+                        let choice = input.trim().to_ascii_lowercase();
+                        if choice == "2" || choice == "work" || choice == "w" {
+                            use_work_preset = true;
+                        }
+                    }
+                }
+
+                let was_uninitialized = !paths.machine_config.is_file();
                 let report = connect_git_remote(
                     &paths,
                     secrets.as_ref(),
-                    ConnectOptions { remote, repo_name },
+                    ConnectOptions {
+                        remote,
+                        repo_name,
+                        default_work_preset: use_work_preset,
+                    },
                 )?;
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&report)?);
                 } else {
+                    if was_uninitialized {
+                        let preset_desc = if use_work_preset {
+                            "work (profiles: shared, work; default: work)"
+                        } else {
+                            "personal (profiles: shared, personal; default: shared)"
+                        };
+                        println!(
+                            "{} Initialized SameKit as {}",
+                            "ok".green().bold(),
+                            preset_desc
+                        );
+                    }
                     let verb = if report.created_repo {
                         "Created private repo and connected"
                     } else {

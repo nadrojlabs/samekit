@@ -134,7 +134,7 @@ Your work laptop only activates `shared,work`, so it pulls `shared`, keeps `work
 
 ```bash
 samekit init [--remote <url>] [--profiles shared,work] [--default-profile work] [--harnesses ...]
-samekit connect [--remote <url>] [--repo-name samekit-store] [--check]
+samekit connect [--remote <url>] [--repo-name samekit-store] [--work | --personal] [--check]
 samekit import [--profile <name>] [--only skills|rules|mcps] [--dry-run] [--json]
 samekit sync [--dry-run] [--no-git] [--json]
 samekit status [--json]

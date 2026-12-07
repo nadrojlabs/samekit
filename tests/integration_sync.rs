@@ -621,6 +621,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
         ConnectOptions {
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
+            default_work_preset: false,
         },
     )
     .unwrap();
@@ -654,6 +655,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
         ConnectOptions {
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
+            default_work_preset: false,
         },
     )
     .unwrap();
@@ -686,6 +688,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
         ConnectOptions {
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
+            default_work_preset: false,
         },
     )
     .unwrap();
@@ -694,4 +697,34 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
     assert!(work.join(".claude/skills/mac2-skill/SKILL.md").is_file());
     let work_mcps = harnesses::read_mcps(Harness::Claude, &work).unwrap();
     assert!(!work_mcps.contains_key("obsidian"));
+
+    // Fresh Work Mac 2 runs `samekit connect --work` WITHOUT ever running `samekit init` first:
+    // auto-initializes with active=[shared, work], default=work, pulls shared skills, and stays isolated from personal!
+    let fresh_work_tmp = TempDir::new().unwrap();
+    let fresh_work = fresh_work_tmp.path().to_path_buf();
+    fs::create_dir_all(fresh_work.join(".claude/skills")).unwrap();
+    let p_fresh = SameKitPaths::from_home(fresh_work.clone());
+    let s_fresh = FileSecretStore::new(p_fresh.local_secrets_file.clone());
+    assert!(!p_fresh.machine_config.exists());
+
+    let c_fresh = connect_git_remote(
+        &p_fresh,
+        &s_fresh,
+        ConnectOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            repo_name: "samekit-store".to_string(),
+            default_work_preset: true,
+        },
+    )
+    .unwrap();
+    assert!(c_fresh.pulled);
+    assert!(c_fresh.auto_enabled_git_profiles.is_empty());
+    let fresh_cfg = load_machine_config(&p_fresh.machine_config).unwrap();
+    assert_eq!(fresh_cfg.active_profiles, vec!["shared", "work"]);
+    assert_eq!(fresh_cfg.default_profile, "work");
+    assert!(fresh_work
+        .join(".claude/skills/shared-skill/SKILL.md")
+        .is_file());
+    let fresh_mcps = harnesses::read_mcps(Harness::Claude, &fresh_work).unwrap();
+    assert!(!fresh_mcps.contains_key("obsidian"));
 }

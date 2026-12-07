@@ -118,12 +118,20 @@ struct PopoverView: View {
         }
     }
 
+    private var appVersionLabel: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.4"
+        return "v\(ver)"
+    }
+
     private var headerBar: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("SameKit")
                         .font(.system(size: 14, weight: .semibold))
+                    Text(appVersionLabel)
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
                     if let status = appState.status {
                         statusPill(status)
                     }

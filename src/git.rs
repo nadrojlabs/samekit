@@ -191,16 +191,18 @@ impl GitTransport {
         if Self::has_origin(store_dir) {
             run_git(store_dir, &["remote", "remove", "origin"])?;
         }
-        let _ = Command::new("git")
-            .args([
-                "-C",
-                &store_dir.to_string_lossy(),
-                "config",
-                "--local",
-                "--unset-all",
-                "credential.https://github.com.helper",
-            ])
-            .output();
+        for key in ["credential.helper", "credential.https://github.com.helper"] {
+            let _ = Command::new("git")
+                .args([
+                    "-C",
+                    &store_dir.to_string_lossy(),
+                    "config",
+                    "--local",
+                    "--unset-all",
+                    key,
+                ])
+                .output();
+        }
         Ok(())
     }
 }
@@ -277,6 +279,9 @@ pub fn run_isolated_gh_login(gh_auth_dir: &Path) -> Result<String> {
         let _ = std::fs::set_permissions(gh_auth_dir, std::fs::Permissions::from_mode(0o700));
     }
 
+    println!("Tip: If your default browser is signed into a work GitHub account,");
+    println!("     open the GitHub sign-in URL in an Incognito window or personal profile.");
+
     let status = gh_command(Some(gh_auth_dir))
         .args([
             "auth",
@@ -301,18 +306,22 @@ pub fn run_isolated_gh_login(gh_auth_dir: &Path) -> Result<String> {
 /// Configure a repo-local Git credential helper inside `~/.samekit/store/.git/config` ONLY
 /// so `git fetch`/`pull`/`push` for SameKit always authenticate using `~/.samekit/gh-auth`.
 pub fn configure_isolated_git_credentials(store_dir: &Path, gh_auth_dir: &Path) -> Result<()> {
-    let _ = Command::new("git")
-        .args([
-            "-C",
-            &store_dir.to_string_lossy(),
-            "config",
-            "--local",
-            "--unset-all",
-            "credential.https://github.com.helper",
-        ])
-        .output();
+    for key in ["credential.helper", "credential.https://github.com.helper"] {
+        let _ = Command::new("git")
+            .args([
+                "-C",
+                &store_dir.to_string_lossy(),
+                "config",
+                "--local",
+                "--unset-all",
+                key,
+            ])
+            .output();
+    }
 
-    // Reset inherited global/corporate credential helpers for github.com inside this repo only.
+    // Reset inherited global/corporate credential helpers (including top-level osxkeychain)
+    // inside ~/.samekit/store/.git/config ONLY so work Git repos stay untouched.
+    run_git(store_dir, &["config", "--local", "credential.helper", ""])?;
     run_git(
         store_dir,
         &[

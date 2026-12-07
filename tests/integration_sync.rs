@@ -739,4 +739,5 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
     let after_disc = load_machine_config(&p_fresh.machine_config).unwrap();
     assert!(after_disc.git_remote.is_none());
     assert!(!p_fresh.gh_auth_dir.exists());
+    assert!(!p_fresh.store_dir.join(".git").exists());
 }

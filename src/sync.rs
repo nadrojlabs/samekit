@@ -983,7 +983,8 @@ pub struct ConnectOptions {
     pub use_global_gh: bool,
 }
 
-/// Disconnect this machine's `~/.samekit/store` from its Git remote and optionally clear SameKit's isolated GitHub login.
+/// Disconnect this machine's `~/.samekit/store` from its Git remote and optionally clear SameKit's isolated GitHub login
+/// and `.git` history (keeping all profile files in `~/.samekit/store/profiles/` intact).
 pub fn disconnect_git_remote(paths: &SameKitPaths, logout: bool) -> Result<()> {
     GitTransport::detach_remote(&paths.store_dir)?;
     if paths.machine_config.is_file() {
@@ -991,8 +992,14 @@ pub fn disconnect_git_remote(paths: &SameKitPaths, logout: bool) -> Result<()> {
         machine.git_remote = None;
         save_machine_config(&paths.machine_config, &machine)?;
     }
-    if logout && paths.gh_auth_dir.exists() {
-        let _ = std::fs::remove_dir_all(&paths.gh_auth_dir);
+    if logout {
+        if paths.gh_auth_dir.exists() {
+            let _ = std::fs::remove_dir_all(&paths.gh_auth_dir);
+        }
+        let store_git = paths.store_dir.join(".git");
+        if store_git.exists() {
+            let _ = std::fs::remove_dir_all(&store_git);
+        }
     }
     Ok(())
 }

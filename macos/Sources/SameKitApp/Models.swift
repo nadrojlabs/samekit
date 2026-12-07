@@ -156,7 +156,7 @@ struct LibraryItemRow: Identifiable, Hashable {
         switch kind {
         case "skill": return "sparkles"
         case "rule": return "doc.text"
-        case "mcp": return "plug.fill"
+        case "mcp": return "powerplug.fill"
         default: return "square"
         }
     }

@@ -68,15 +68,12 @@ struct PopoverView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
 
-                ScrollView {
-                    switch selectedTab {
-                    case .overview:
-                        overviewSection(status: status)
-                    case .library:
-                        librarySection(status: status)
-                    }
+                switch selectedTab {
+                case .overview:
+                    overviewSection(status: status)
+                case .library:
+                    librarySection(status: status)
                 }
-                .frame(maxHeight: 360)
             } else if let err = appState.errorMessage {
                 errorBanner(err)
                 Spacer(minLength: 40)
@@ -614,55 +611,60 @@ struct PopoverView: View {
                 Text("No matching items in store.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
             } else {
-                ForEach(filtered) { row in
-                    HStack(spacing: 8) {
-                        Image(systemName: row.symbolName)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
-                            .frame(width: 15)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(row.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                            Text(row.kind)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(filtered) { row in
+                            HStack(spacing: 8) {
+                                Image(systemName: row.symbolName)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
+                                    .frame(width: 15)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(row.name)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .lineLimit(1)
+                                    Text(row.kind)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
 
-                        // One-click inline switch between `shared` (Git) and this Mac's local profile (`work`/`personal`).
-                        HStack(spacing: 2) {
-                            profileTogglePill(
-                                title: "shared",
-                                selected: row.profile == "shared"
-                            ) {
-                                Task { await appState.moveItem(row.key, to: "shared") }
-                            }
-                            profileTogglePill(
-                                title: localProfile,
-                                selected: row.profile == localProfile
-                            ) {
-                                Task { await appState.moveItem(row.key, to: localProfile) }
-                            }
-                        }
-                        .padding(2)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
+                                // One-click inline switch between `shared` (Git) and this Mac's local profile (`work`/`personal`).
+                                HStack(spacing: 2) {
+                                    profileTogglePill(
+                                        title: "shared",
+                                        selected: row.profile == "shared"
+                                    ) {
+                                        Task { await appState.moveItem(row.key, to: "shared") }
+                                    }
+                                    profileTogglePill(
+                                        title: localProfile,
+                                        selected: row.profile == localProfile
+                                    ) {
+                                        Task { await appState.moveItem(row.key, to: localProfile) }
+                                    }
+                                }
+                                .padding(2)
+                                .background(Color.primary.opacity(0.05), in: Capsule())
 
-                        Button {
-                            Task { await appState.ignoreItem(row.key) }
-                        } label: {
-                            Image(systemName: "eye.slash")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                Button {
+                                    Task { await appState.ignoreItem(row.key) }
+                                } label: {
+                                    Image(systemName: "eye.slash")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Ignore \(row.key) on this Mac")
+                            }
+                            .padding(.vertical, 2)
                         }
-                        .buttonStyle(.plain)
-                        .help("Ignore \(row.key) on this Mac")
                     }
-                    .padding(.vertical, 2)
+                    .padding(.trailing, 4)
                 }
+                .frame(height: 310)
             }
 
             if !status.ignoredItems.isEmpty {

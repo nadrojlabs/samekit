@@ -48,13 +48,25 @@ impl GitTransport {
     }
 
     /// Attach a remote to an existing (possibly already populated) local store repo and fetch/merge remote history safely.
-    pub fn attach_and_pull_remote(store_dir: &Path, url: &str) -> Result<bool> {
+    /// When `isolated_gh_auth_dir` is provided and `url` targets `https://github.com/`, configures a repo-local
+    /// Git credential helper inside `~/.samekit/store/.git/config` ONLY so work/global Git credentials stay untouched.
+    pub fn attach_and_pull_remote(
+        store_dir: &Path,
+        url: &str,
+        isolated_gh_auth_dir: Option<&Path>,
+    ) -> Result<bool> {
         std::fs::create_dir_all(store_dir)?;
         if !store_dir.join(".git").exists() {
             run_git(store_dir, &["init", "-b", "main"])?;
         }
         set_or_add_origin(store_dir, url)?;
         ensure_git_identity(store_dir);
+
+        if let Some(gh_dir) = isolated_gh_auth_dir {
+            if url.starts_with("https://github.com/") {
+                configure_isolated_git_credentials(store_dir, gh_dir)?;
+            }
+        }
 
         // Fetch remote refs; if remote is brand-new/empty, nothing to pull yet.
         let fetch = Command::new("git")
@@ -171,82 +183,227 @@ impl GitTransport {
             .filter(|s| !s.is_empty() && s != "HEAD")
             .unwrap_or_else(|| "main".to_string())
     }
+
+    pub fn detach_remote(store_dir: &Path) -> Result<()> {
+        if !store_dir.join(".git").exists() {
+            return Ok(());
+        }
+        if Self::has_origin(store_dir) {
+            run_git(store_dir, &["remote", "remove", "origin"])?;
+        }
+        let _ = Command::new("git")
+            .args([
+                "-C",
+                &store_dir.to_string_lossy(),
+                "config",
+                "--local",
+                "--unset-all",
+                "credential.https://github.com.helper",
+            ])
+            .output();
+        Ok(())
+    }
 }
 
-/// Detect whether GitHub CLI (`gh`) is installed and signed in.
-pub fn detect_gh_auth() -> GhAuthInfo {
-    let installed = Command::new("gh")
+fn resolve_gh_binary() -> String {
+    for candidate in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"] {
+        if Path::new(candidate).is_file() {
+            return candidate.to_string();
+        }
+    }
+    "gh".to_string()
+}
+
+fn gh_command(isolated_gh_auth_dir: Option<&Path>) -> Command {
+    let mut cmd = Command::new(resolve_gh_binary());
+    if let Some(dir) = isolated_gh_auth_dir {
+        cmd.env("GH_CONFIG_DIR", dir);
+    }
+    cmd
+}
+
+fn query_github_com_login(isolated_gh_auth_dir: Option<&Path>) -> Option<String> {
+    if let Some(dir) = isolated_gh_auth_dir {
+        if !dir.exists() {
+            return None;
+        }
+    }
+    let out = gh_command(isolated_gh_auth_dir)
+        .args(["api", "--hostname", "github.com", "user", "--jq", ".login"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if login.is_empty() {
+        None
+    } else {
+        Some(login)
+    }
+}
+
+/// Detect whether GitHub CLI (`gh`) is installed and whether SameKit's isolated
+/// `~/.samekit/gh-auth` is signed in to `github.com`.
+/// Never silently treats a corporate/global `gh` login as authenticated for SameKit.
+pub fn detect_gh_auth(gh_auth_dir: &Path) -> GhAuthInfo {
+    let installed = gh_command(None)
         .arg("--version")
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !installed {
-        return GhAuthInfo {
-            gh_installed: false,
-            authenticated: false,
-            username: None,
-        };
+        return GhAuthInfo::default();
     }
 
-    let user_out = Command::new("gh")
-        .args(["api", "user", "--jq", ".login"])
-        .output();
-    match user_out {
-        Ok(o) if o.status.success() => {
-            let login = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if !login.is_empty() {
-                GhAuthInfo {
-                    gh_installed: true,
-                    authenticated: true,
-                    username: Some(login),
-                }
-            } else {
-                GhAuthInfo {
-                    gh_installed: true,
-                    authenticated: false,
-                    username: None,
-                }
-            }
-        }
-        _ => GhAuthInfo {
-            gh_installed: true,
-            authenticated: false,
-            username: None,
-        },
+    let isolated_user = query_github_com_login(Some(gh_auth_dir));
+    let global_user = query_github_com_login(None);
+
+    GhAuthInfo {
+        gh_installed: true,
+        authenticated: isolated_user.is_some(),
+        username: isolated_user,
+        global_github_username: global_user,
     }
 }
 
-/// Find or create `<username>/<repo_name>` as a private GitHub repository via `gh`.
+/// Launch interactive browser login into `github.com` stored exclusively inside
+/// `~/.samekit/gh-auth` so global/work `gh` and Git credentials are never modified.
+pub fn run_isolated_gh_login(gh_auth_dir: &Path) -> Result<String> {
+    std::fs::create_dir_all(gh_auth_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(gh_auth_dir, std::fs::Permissions::from_mode(0o700));
+    }
+
+    let status = gh_command(Some(gh_auth_dir))
+        .args([
+            "auth",
+            "login",
+            "--hostname",
+            "github.com",
+            "--git-protocol",
+            "https",
+            "--web",
+        ])
+        .status()
+        .context("Failed to launch `gh auth login` for SameKit")?;
+    if !status.success() {
+        anyhow::bail!("GitHub sign-in was cancelled or failed.");
+    }
+
+    query_github_com_login(Some(gh_auth_dir)).ok_or_else(|| {
+        anyhow::anyhow!("GitHub sign-in completed but could not determine github.com username.")
+    })
+}
+
+/// Configure a repo-local Git credential helper inside `~/.samekit/store/.git/config` ONLY
+/// so `git fetch`/`pull`/`push` for SameKit always authenticate using `~/.samekit/gh-auth`.
+pub fn configure_isolated_git_credentials(store_dir: &Path, gh_auth_dir: &Path) -> Result<()> {
+    let _ = Command::new("git")
+        .args([
+            "-C",
+            &store_dir.to_string_lossy(),
+            "config",
+            "--local",
+            "--unset-all",
+            "credential.https://github.com.helper",
+        ])
+        .output();
+
+    // Reset inherited global/corporate credential helpers for github.com inside this repo only.
+    run_git(
+        store_dir,
+        &[
+            "config",
+            "--local",
+            "credential.https://github.com.helper",
+            "",
+        ],
+    )?;
+
+    let gh_bin = resolve_gh_binary();
+    let dir_str = gh_auth_dir.to_string_lossy();
+    #[cfg(windows)]
+    let helper = {
+        let escaped_dir = dir_str.replace('"', "\\\"");
+        let escaped_bin = gh_bin.replace('"', "\\\"");
+        format!("!sh -c 'GH_CONFIG_DIR=\"{escaped_dir}\" \"{escaped_bin}\" auth git-credential \"$@\"' --")
+    };
+    #[cfg(not(windows))]
+    let helper = {
+        let escaped_dir = dir_str.replace('\'', "'\\''");
+        let escaped_bin = gh_bin.replace('\'', "'\\''");
+        format!("!GH_CONFIG_DIR='{escaped_dir}' '{escaped_bin}' auth git-credential")
+    };
+
+    run_git(
+        store_dir,
+        &[
+            "config",
+            "--local",
+            "--add",
+            "credential.https://github.com.helper",
+            &helper,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Find or create `<username>/<repo_name>` as a private `github.com` repository via `gh`.
+/// Uses SameKit's isolated `~/.samekit/gh-auth` by default; only uses global `gh` if explicitly requested.
 /// Returns `(remote_https_url, created_new_repo)`.
-pub fn ensure_private_github_store_repo(repo_name: &str) -> Result<(String, bool)> {
-    let auth = detect_gh_auth();
+pub fn ensure_private_github_store_repo(
+    repo_name: &str,
+    gh_auth_dir: &Path,
+    use_global_gh: bool,
+) -> Result<(String, bool)> {
+    let auth = detect_gh_auth(gh_auth_dir);
     if !auth.gh_installed {
         anyhow::bail!(
             "GitHub CLI (`gh`) is not installed. Paste a private Git repo URL with `--remote <url>`, or install `gh` first."
         );
     }
-    let Some(username) = auth.username else {
-        anyhow::bail!(
-            "Not signed in to GitHub CLI (`gh`). Run `gh auth login` first, or pass `--remote <url>`."
-        );
+
+    let (gh_dir_opt, username) = if use_global_gh {
+        let Some(u) = auth.global_github_username else {
+            anyhow::bail!(
+                "Global GitHub CLI (`gh`) is not signed in to github.com. Run `samekit connect` to sign in to your personal GitHub account, or pass `--remote <url>`."
+            );
+        };
+        (None, u)
+    } else {
+        let Some(u) = auth.username else {
+            anyhow::bail!(
+                "Not signed in to SameKit's isolated GitHub.com auth yet. Run `samekit connect` interactively to sign in to your personal GitHub account (won't touch your work gh login), or pass `--remote <url>`."
+            );
+        };
+        (Some(gh_auth_dir), u)
     };
 
     let full_name = format!("{username}/{repo_name}");
     let remote_url = format!("https://github.com/{full_name}.git");
 
-    let view = Command::new("gh")
-        .args(["repo", "view", &full_name, "--json", "name,isPrivate"])
+    let view = gh_command(gh_dir_opt)
+        .args([
+            "repo",
+            "view",
+            &format!("github.com/{full_name}"),
+            "--json",
+            "name,isPrivate",
+        ])
         .output()
         .context("Failed to query GitHub repository via gh")?;
     if view.status.success() {
         return Ok((remote_url, false));
     }
 
-    let create = Command::new("gh")
+    let create = gh_command(gh_dir_opt)
         .args([
             "repo",
             "create",
-            &full_name,
+            &format!("github.com/{full_name}"),
             "--private",
             "--description",
             "Private SameKit sync store for AI skills, rules, and MCP configs",

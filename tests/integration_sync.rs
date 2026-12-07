@@ -3,7 +3,7 @@ use samekit::harnesses;
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::{FileSecretStore, SecretStore};
 use samekit::sync::{
-    build_status, connect_git_remote, import_from_harnesses, init_samekit,
+    build_status, connect_git_remote, disconnect_git_remote, import_from_harnesses, init_samekit,
     move_all_kind_to_profile, move_item_profile, resolve_conflict, run_sync, set_profile_mode,
     ConnectOptions, InitOptions,
 };
@@ -622,6 +622,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
             default_work_preset: false,
+            use_global_gh: false,
         },
     )
     .unwrap();
@@ -656,6 +657,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
             default_work_preset: false,
+            use_global_gh: false,
         },
     )
     .unwrap();
@@ -689,6 +691,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
             default_work_preset: false,
+            use_global_gh: false,
         },
     )
     .unwrap();
@@ -714,6 +717,7 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
             remote: Some(bare_remote.to_string_lossy().to_string()),
             repo_name: "samekit-store".to_string(),
             default_work_preset: true,
+            use_global_gh: false,
         },
     )
     .unwrap();
@@ -727,4 +731,12 @@ fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_wo
         .is_file());
     let fresh_mcps = harnesses::read_mcps(Harness::Claude, &fresh_work).unwrap();
     assert!(!fresh_mcps.contains_key("obsidian"));
+
+    // Verify `disconnect_git_remote` cleanly removes origin, clears git_remote, and deletes isolated gh-auth on logout.
+    fs::create_dir_all(&p_fresh.gh_auth_dir).unwrap();
+    fs::write(p_fresh.gh_auth_dir.join("hosts.yml"), "github.com:\n").unwrap();
+    disconnect_git_remote(&p_fresh, true).unwrap();
+    let after_disc = load_machine_config(&p_fresh.machine_config).unwrap();
+    assert!(after_disc.git_remote.is_none());
+    assert!(!p_fresh.gh_auth_dir.exists());
 }

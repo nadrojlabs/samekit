@@ -979,11 +979,28 @@ pub struct ConnectOptions {
     /// When connecting on an uninitialized machine, initialize as a work computer
     /// (`shared,work`, default `work`) when true, or personal (`shared,personal`, default `shared`) when false.
     pub default_work_preset: bool,
+    /// Explicitly opt into global `gh` auth on github.com instead of isolated `~/.samekit/gh-auth`.
+    pub use_global_gh: bool,
+}
+
+/// Disconnect this machine's `~/.samekit/store` from its Git remote and optionally clear SameKit's isolated GitHub login.
+pub fn disconnect_git_remote(paths: &SameKitPaths, logout: bool) -> Result<()> {
+    GitTransport::detach_remote(&paths.store_dir)?;
+    if paths.machine_config.is_file() {
+        let mut machine = load_machine_config(&paths.machine_config)?;
+        machine.git_remote = None;
+        save_machine_config(&paths.machine_config, &machine)?;
+    }
+    if logout && paths.gh_auth_dir.exists() {
+        let _ = std::fs::remove_dir_all(&paths.gh_auth_dir);
+    }
+    Ok(())
 }
 
 /// Connect this machine's `~/.samekit/store` to a private Git remote:
 /// - Auto-initializes `~/.samekit/` if `samekit init` has not been run yet
-/// - Uses `--remote <url>` if provided, or auto-finds/creates `<gh-user>/<repo_name>` via GitHub CLI (`gh`)
+/// - Uses `--remote <url>` if provided, or auto-finds/creates `<gh-user>/<repo_name>` via isolated `~/.samekit/gh-auth`
+/// - Configures a repo-local Git credential helper inside `~/.samekit/store` only (leaving work Git/gh untouched)
 /// - Safely merges unrelated local + remote histories without clobbering existing items
 /// - Auto-enables Git mode for any active non-shared profile (e.g. `personal`) already populated in the remote repo
 /// - Runs an immediate sync so remote items land in harnesses and local `shared` items push cleanly
@@ -1018,18 +1035,31 @@ pub fn connect_git_remote(
 
     let mut machine = load_machine_config(&paths.machine_config)?;
 
-    let (remote_url, created_repo) = match opts.remote {
+    let (remote_url, created_repo, use_isolated_cred) = match opts.remote {
         Some(url) => {
             let trimmed = url.trim().to_string();
             if trimmed.is_empty() {
                 anyhow::bail!("Git remote URL cannot be empty.");
             }
-            (trimmed, false)
+            let has_isolated = paths.gh_auth_dir.exists() && !opts.use_global_gh;
+            (trimmed, false, has_isolated)
         }
-        None => ensure_private_github_store_repo(&opts.repo_name)?,
+        None => {
+            let (url, created) = ensure_private_github_store_repo(
+                &opts.repo_name,
+                &paths.gh_auth_dir,
+                opts.use_global_gh,
+            )?;
+            (url, created, !opts.use_global_gh)
+        }
     };
 
-    let pulled = GitTransport::attach_and_pull_remote(&paths.store_dir, &remote_url)?;
+    let isolated_dir = if use_isolated_cred {
+        Some(paths.gh_auth_dir.as_path())
+    } else {
+        None
+    };
+    let pulled = GitTransport::attach_and_pull_remote(&paths.store_dir, &remote_url, isolated_dir)?;
     machine.git_remote = Some(remote_url.clone());
 
     // Auto-enable Git mode for any active non-shared profile (e.g. `personal`) that already has items in Git.

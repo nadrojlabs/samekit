@@ -173,8 +173,27 @@ final class AppState: ObservableObject {
 
     func openGitHubLoginInTerminal() {
         NSApp.keyWindow?.orderOut(nil)
-        openTerminalCommand("gh auth login")
-        self.lastActionNote = "Opened Terminal for `gh auth login`"
+        openTerminalCommand("mkdir -p \"$HOME/.samekit/gh-auth\" && chmod 700 \"$HOME/.samekit/gh-auth\" && GH_CONFIG_DIR=\"$HOME/.samekit/gh-auth\" gh auth login --hostname github.com --git-protocol https --web")
+        self.lastActionNote = "Opened isolated GitHub.com login (won't touch work gh)"
+    }
+
+    func disconnectGit(logout: Bool) async {
+        do {
+            var args = ["disconnect"]
+            if logout {
+                args.append("--logout")
+            }
+            _ = try await bridge.runRaw(args)
+            self.promptConnectGit = true
+            self.errorMessage = nil
+            self.lastActionNote = logout
+                ? "Disconnected Git and cleared SameKit GitHub login"
+                : "Disconnected Git remote"
+            await refreshStatus()
+            await refreshGhAuth()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
     }
 
     func initializeDefaultSetup(remote: String, profiles: String, defaultProfile: String) async {

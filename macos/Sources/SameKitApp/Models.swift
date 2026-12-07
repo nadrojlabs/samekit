@@ -166,11 +166,13 @@ struct GhAuthInfo: Codable {
     let ghInstalled: Bool
     let authenticated: Bool
     let username: String?
+    let globalGithubUsername: String?
 
     enum CodingKeys: String, CodingKey {
         case username
         case ghInstalled = "gh_installed"
         case authenticated
+        case globalGithubUsername = "global_github_username"
     }
 }
 

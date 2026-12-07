@@ -4,13 +4,13 @@ use owo_colors::OwoColorize;
 use samekit::config::{
     load_machine_config, load_store_config, save_machine_config, save_store_config, SameKitPaths,
 };
-use samekit::git::detect_gh_auth;
+use samekit::git::{detect_gh_auth, run_isolated_gh_login};
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::default_secret_store;
 use samekit::state::{load_state, save_state};
 use samekit::store;
 use samekit::sync::{
-    build_status, connect_git_remote, import_from_harnesses, init_samekit,
+    build_status, connect_git_remote, disconnect_git_remote, import_from_harnesses, init_samekit,
     move_all_kind_to_profile, move_item_profile, resolve_conflict, run_sync, set_profile_mode,
     ConnectOptions, InitOptions,
 };
@@ -151,9 +151,9 @@ enum Commands {
         action: HarnessCommands,
     },
 
-    /// Connect to a private Git repo (auto-initializes on fresh machines, auto-detects `gh` or accepts `--remote <url>`)
+    /// Connect to a private Git repo (auto-initializes on fresh machines; uses isolated GitHub login so work git/gh stay untouched)
     Connect {
-        /// Private Git repository URL (if omitted, uses `gh` to find or create `<user>/samekit-store`)
+        /// Private Git repository URL (if omitted, uses SameKit's isolated GitHub.com login to find or create `<user>/samekit-store`)
         #[arg(long)]
         remote: Option<String>,
         /// Repository name to find or create under your GitHub account when `--remote` is omitted
@@ -165,9 +165,22 @@ enum Commands {
         /// Initialize this fresh computer as a personal machine (`shared,personal`, default `shared`) without prompting
         #[arg(long, conflicts_with = "work")]
         personal: bool,
-        /// Only check whether GitHub CLI (`gh`) is installed and signed in
+        /// Force a fresh personal GitHub.com browser sign-in (isolated in `~/.samekit/gh-auth`)
+        #[arg(long)]
+        login: bool,
+        /// Explicitly reuse global `gh` CLI login on github.com instead of isolated `~/.samekit/gh-auth`
+        #[arg(long)]
+        use_global_gh: bool,
+        /// Only check SameKit's isolated GitHub auth status
         #[arg(long)]
         check: bool,
+    },
+
+    /// Disconnect this computer from its Git sync remote (and optionally sign out of SameKit's isolated GitHub login)
+    Disconnect {
+        /// Also remove SameKit's isolated GitHub login in `~/.samekit/gh-auth` so you can switch accounts
+        #[arg(long)]
+        logout: bool,
     },
 }
 
@@ -802,35 +815,40 @@ fn main() -> Result<()> {
         },
 
         Commands::Connect {
-            remote,
+            mut remote,
             repo_name,
             work,
             personal,
+            login,
+            mut use_global_gh,
             check,
         } => {
             if check {
-                let auth = detect_gh_auth();
+                let auth = detect_gh_auth(&paths.gh_auth_dir);
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&auth)?);
                 } else if auth.authenticated {
                     println!(
-                        "{} GitHub CLI signed in as @{}",
+                        "{} Signed in for SameKit as @{} on github.com (isolated in ~/.samekit/gh-auth)",
                         "ok".green().bold(),
                         auth.username.unwrap_or_default()
                     );
                 } else if auth.gh_installed {
-                    println!("GitHub CLI installed, not signed in. Run `gh auth login`.");
+                    println!("Not signed in to SameKit's isolated GitHub.com auth yet. Run `samekit connect` to sign in.");
+                    if let Some(global_u) = auth.global_github_username {
+                        println!(
+                            "  (Detected global gh account @{global_u} on github.com; SameKit will not use it unless you confirm.)"
+                        );
+                    }
                 } else {
                     println!("GitHub CLI (`gh`) not installed. Pass `--remote <url>` to connect.");
                 }
             } else {
+                let is_tty = std::io::stdin().is_terminal() && !cli.json;
+
+                // Step 1: On a brand-new computer, ask Personal vs Work preset.
                 let mut use_work_preset = work;
-                if !paths.machine_config.is_file()
-                    && !work
-                    && !personal
-                    && !cli.json
-                    && std::io::stdin().is_terminal()
-                {
+                if !paths.machine_config.is_file() && !work && !personal && is_tty {
                     println!("First-time setup on this computer. Choose your profile preset:");
                     println!("  [1] Personal computer (shared + personal, default: shared)");
                     println!("  [2] Work computer (shared + work, new items stay local in work)");
@@ -845,6 +863,82 @@ fn main() -> Result<()> {
                     }
                 }
 
+                // Step 2: Never silently grab a corporate/global `gh` login.
+                // Always verify or ask which GitHub.com account should hold your personal sync repo.
+                if remote.is_none() {
+                    if login {
+                        if paths.gh_auth_dir.exists() {
+                            let _ = std::fs::remove_dir_all(&paths.gh_auth_dir);
+                        }
+                        let user = run_isolated_gh_login(&paths.gh_auth_dir)?;
+                        println!(
+                            "{} Signed in for SameKit as @{} on github.com",
+                            "ok".green().bold(),
+                            user
+                        );
+                    } else if !use_global_gh {
+                        let auth = detect_gh_auth(&paths.gh_auth_dir);
+                        if !auth.authenticated && is_tty {
+                            println!();
+                            println!("Choose which GitHub account should store your private SameKit sync repo:");
+                            println!("  (SameKit stores its login isolated in ~/.samekit/gh-auth so your work git/gh stay untouched.)");
+                            println!();
+                            if auth.gh_installed {
+                                println!("  [1] Sign in to your personal GitHub.com account in browser (recommended)");
+                                if let Some(ref global_u) = auth.global_github_username {
+                                    println!(
+                                        "  [2] Reuse existing global gh account on github.com (@{global_u})"
+                                    );
+                                    println!("  [3] Paste a private Git repo URL (SSH or HTTPS)");
+                                    print!("Choose [1/2/3] (default 1): ");
+                                } else {
+                                    println!("  [2] Paste a private Git repo URL (SSH or HTTPS)");
+                                    print!("Choose [1/2] (default 1): ");
+                                }
+                                let _ = std::io::stdout().flush();
+                                let mut choice_buf = String::new();
+                                let _ = std::io::stdin().read_line(&mut choice_buf);
+                                let choice = choice_buf.trim();
+                                let has_global = auth.global_github_username.is_some();
+
+                                if has_global && choice == "2" {
+                                    use_global_gh = true;
+                                } else if (has_global && choice == "3")
+                                    || (!has_global && choice == "2")
+                                {
+                                    print!("Private Git repo URL: ");
+                                    let _ = std::io::stdout().flush();
+                                    let mut url_buf = String::new();
+                                    let _ = std::io::stdin().read_line(&mut url_buf);
+                                    let trimmed = url_buf.trim().to_string();
+                                    if trimmed.is_empty() {
+                                        anyhow::bail!("Git repo URL cannot be empty.");
+                                    }
+                                    remote = Some(trimmed);
+                                } else {
+                                    let user = run_isolated_gh_login(&paths.gh_auth_dir)?;
+                                    println!(
+                                        "{} Signed in for SameKit as @{} on github.com",
+                                        "ok".green().bold(),
+                                        user
+                                    );
+                                }
+                            } else {
+                                println!("GitHub CLI (`gh`) is not installed. Paste any private Git repo URL:");
+                                print!("Private Git repo URL: ");
+                                let _ = std::io::stdout().flush();
+                                let mut url_buf = String::new();
+                                let _ = std::io::stdin().read_line(&mut url_buf);
+                                let trimmed = url_buf.trim().to_string();
+                                if trimmed.is_empty() {
+                                    anyhow::bail!("Git repo URL cannot be empty.");
+                                }
+                                remote = Some(trimmed);
+                            }
+                        }
+                    }
+                }
+
                 let was_uninitialized = !paths.machine_config.is_file();
                 let report = connect_git_remote(
                     &paths,
@@ -853,6 +947,7 @@ fn main() -> Result<()> {
                         remote,
                         repo_name,
                         default_work_preset: use_work_preset,
+                        use_global_gh,
                     },
                 )?;
                 if cli.json {
@@ -883,6 +978,23 @@ fn main() -> Result<()> {
                         );
                     }
                 }
+            }
+        }
+
+        Commands::Disconnect { logout } => {
+            disconnect_git_remote(&paths, logout)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "disconnected": true, "logged_out": logout })
+                );
+            } else if logout {
+                println!(
+                    "{} Disconnected Git remote and signed out of SameKit's isolated GitHub login.",
+                    "ok".green().bold()
+                );
+            } else {
+                println!("{} Disconnected Git remote.", "ok".green().bold());
             }
         }
     }

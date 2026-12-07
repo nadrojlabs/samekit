@@ -568,12 +568,19 @@ struct PopoverView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.branch")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(profileColor("shared"))
                     Text(remote)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    Spacer()
+                    Button("Switch") {
+                        Task { await appState.disconnectGit(logout: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Disconnect this repo and switch to a different GitHub account or URL")
                 }
             } else if !appState.promptConnectGit {
                 Divider()
@@ -589,7 +596,7 @@ struct PopoverView: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.caption)
-                    .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
+                    .foregroundStyle(profileColor("shared"))
                 Text("Connect Private Git Sync")
                     .font(.caption.weight(.semibold))
                 Spacer()
@@ -605,7 +612,7 @@ struct PopoverView: View {
                 }
             }
 
-            Text("Sign in to GitHub to auto-create or attach your private `samekit-store` repo, or paste any private Git URL.")
+            Text("Sign in to your personal GitHub.com account (stored isolated in ~/.samekit/gh-auth so your work git and gh stay untouched), or paste any private Git URL.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -622,11 +629,22 @@ struct PopoverView: View {
                             Text(appState.isConnectingGit ? "Connecting..." : "Connect @\(user)/samekit-store")
                                 .font(.caption.weight(.semibold))
                         }
+                        .foregroundStyle(syncButtonForeground)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(syncButtonBackground, in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                     .disabled(appState.isConnectingGit)
+
+                    Button("Switch") {
+                        Task {
+                            await appState.disconnectGit(logout: true)
+                            appState.openGitHubLoginInTerminal()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
 
                     Button(showCustomURLInput ? "Hide URL" : "Use URL") {
                         showCustomURLInput.toggle()
@@ -636,12 +654,17 @@ struct PopoverView: View {
                 }
             } else if let gh = appState.ghAuth, gh.ghInstalled {
                 HStack(spacing: 6) {
-                    Button("Sign in to GitHub") {
+                    Button {
                         appState.openGitHubLoginInTerminal()
+                    } label: {
+                        Text("Sign in to Personal GitHub")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(syncButtonForeground)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(syncButtonBackground, in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
 
                     Button("Recheck") {
                         Task { await appState.refreshGhAuth() }
@@ -669,7 +692,7 @@ struct PopoverView: View {
                         Task { await appState.connectWithCustomURL(url) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
+                    .tint(profileColor("shared"))
                     .controlSize(.small)
                     .disabled(customRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isConnectingGit)
                 }
@@ -677,7 +700,7 @@ struct PopoverView: View {
         }
         .padding(compactBanner ? 12 : 10)
         .background(
-            Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.08),
+            profileColor("shared").opacity(0.09),
             in: RoundedRectangle(cornerRadius: compactBanner ? 0 : 8)
         )
     }

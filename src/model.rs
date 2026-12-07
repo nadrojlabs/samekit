@@ -375,8 +375,13 @@ pub struct ImportReport {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GhAuthInfo {
     pub gh_installed: bool,
+    /// True only when SameKit's isolated `~/.samekit/gh-auth` is signed in to github.com.
     pub authenticated: bool,
+    /// Username signed in to SameKit's isolated `~/.samekit/gh-auth` on github.com.
     pub username: Option<String>,
+    /// Optional informational username if global `gh` is signed in to github.com (never auto-used).
+    #[serde(default)]
+    pub global_github_username: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

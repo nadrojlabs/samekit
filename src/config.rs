@@ -82,6 +82,7 @@ pub struct SameKitPaths {
     pub store_dir: PathBuf,
     pub local_profiles_dir: PathBuf,
     pub local_secrets_file: PathBuf,
+    pub gh_auth_dir: PathBuf,
 }
 
 impl SameKitPaths {
@@ -94,6 +95,7 @@ impl SameKitPaths {
             store_dir: root.join("store"),
             local_profiles_dir: root.join("local-profiles"),
             local_secrets_file: root.join("secrets.local.json"),
+            gh_auth_dir: root.join("gh-auth"),
             home,
             root,
         }

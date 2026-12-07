@@ -101,12 +101,32 @@ try {
     $InstalledVersion = & $ExeDest --version
     Write-Host ""
     Write-Host "Installed $InstalledVersion to $ExeDest"
-    Write-Host ""
-    Write-Host "Next steps: initialize profiles and connect your private Git store:"
-    Write-Host "  samekit init"
-    Write-Host "  samekit connect"
-    Write-Host ""
-    Write-Host "Note: open a new terminal window if another shell does not pick up PATH yet."
+
+    # Automatically run 1-step interactive setup + connect
+    if ($env:SAMEKIT_NO_CONNECT -ne "1") {
+        Write-Host ""
+        try {
+            & $ExeDest connect
+        } catch {
+            Write-Host "Run 'samekit connect' whenever you are ready to connect your private Git repo."
+        }
+    }
+
+    # Register a hidden user-level Startup launcher + start background watcher (no admin needed)
+    if ($env:SAMEKIT_NO_AUTOSTART -ne "1") {
+        try {
+            $StartupDir = [Environment]::GetFolderPath("Startup")
+            if ($StartupDir -and (Test-Path $StartupDir)) {
+                $LauncherPath = Join-Path $StartupDir "samekit-watch.vbs"
+                $VbsContent = "Set WshShell = CreateObject(""WScript.Shell"")`r`nWshShell.Run """"""$ExeDest"""" watch"", 0, False`r`n"
+                Set-Content -Path $LauncherPath -Value $VbsContent -Encoding ASCII
+                Start-Process -FilePath $ExeDest -ArgumentList "watch" -WindowStyle Hidden
+                Write-Host "Started background auto-sync and enabled automatic start at Windows login."
+            }
+        } catch {
+            Write-Host "Tip: run 'samekit watch' to keep your harnesses synced in the background."
+        }
+    }
 } finally {
     if (Test-Path $TempDir) {
         Remove-Item -Recurse -Force $TempDir -ErrorAction SilentlyContinue

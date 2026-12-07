@@ -193,8 +193,16 @@ final class AppState: ObservableObject {
             _ = try await bridge.runRaw(args)
             self.isInitialized = true
             self.errorMessage = nil
-            self.lastActionNote = "Initialized SameKit"
+            if trimmedRemote.isEmpty {
+                self.promptConnectGit = true
+                self.lastActionNote = "Initialized! Connect Git below to sync across Macs."
+            } else {
+                self.lastActionNote = "Initialized SameKit"
+            }
             await refreshStatus()
+            if trimmedRemote.isEmpty {
+                await refreshGhAuth()
+            }
             if autoSyncEnabled {
                 startBackgroundWatcher()
             }

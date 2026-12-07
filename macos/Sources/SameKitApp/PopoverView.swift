@@ -231,18 +231,18 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Set up this Mac")
                 .font(.headline)
-            Text("Choose which profile layer this Mac uses, and optionally connect your private Git sync repo.")
+            Text("Pick whether this is a Personal or Work Mac. You can connect your private GitHub repo in one click on the next screen.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             Picker("Machine role", selection: $initPreset) {
                 Text("Personal Mac (shared + personal)").tag("personal")
-                Text("Work Mac (shared + work, new items stay in work)").tag("work")
+                Text("Work Mac (shared + work, new items stay local in work)").tag("work")
             }
             .pickerStyle(.radioGroup)
             .font(.callout)
 
-            TextField("Private Git repo URL (optional)", text: $initRemote)
+            TextField("Private Git repo URL (optional, or connect GitHub next)", text: $initRemote)
                 .textFieldStyle(.roundedBorder)
                 .font(.caption)
 
@@ -257,11 +257,14 @@ struct PopoverView: View {
                     )
                 }
             } label: {
-                Text("Initialize SameKit")
+                Text("Continue")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(syncButtonForeground)
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(syncButtonBackground, in: RoundedRectangle(cornerRadius: 7))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
+            .buttonStyle(.plain)
             .disabled(appState.isSyncing)
         }
         .padding(16)

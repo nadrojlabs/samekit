@@ -29,19 +29,16 @@ No fragile symlinks. All non-SameKit notes, settings, and comments stay untouche
 - **Two-way 3-way hash sync & conflict resolution**: Tracks SHA256 baselines per harness in `state.json`. Edit a skill in Cursor, Claude Code, or Antigravity and SameKit propagates it cleanly; divergent edits pause as an explicit conflict so you can pick the winner.
 - **Per-harness toggles, bulk moves, and machine-local ignores**: Enable or pause individual harnesses per machine (`samekit harness set`), bulk-move entire categories (`samekit move-all skills shared`), filter imports (`samekit import --only mcps`), or leave specific items unmanaged (`samekit ignore add`).
 
-## Install
+## Install (1 command, automatic setup)
 
 ```bash
-# macOS (Homebrew CLI)
+# macOS (Homebrew): installs SameKit.app + CLI and launches the menu bar app automatically
 brew install nadrojlabs/tap/samekit
 
-# macOS Menu Bar App (optional 3.7 MB native SwiftUI app)
-brew install --cask nadrojlabs/tap/samekit-app
-
-# macOS / Linux (curl)
+# macOS / Linux (curl): installs CLI (+ launches SameKit.app on Mac; runs connect + systemd watch on Linux)
 curl -fsSL https://samekit.dev/install.sh | sh
 
-# Windows (PowerShell, no admin required)
+# Windows (PowerShell, no admin required): installs samekit.exe, runs connect, and starts login background sync
 irm https://samekit.dev/install.ps1 | iex
 ```
 

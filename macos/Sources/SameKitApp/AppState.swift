@@ -1,0 +1,373 @@
+import AppKit
+import Foundation
+import ServiceManagement
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var status: StatusReport?
+    @Published var isSyncing = false
+    @Published var isInitialized = true
+    @Published var errorMessage: String?
+    @Published var lastActionNote: String?
+    @Published var autoSyncEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoSyncEnabled, forKey: "samekit.autoSync")
+            if autoSyncEnabled {
+                startBackgroundWatcher()
+            } else {
+                bridge.stopWatcher()
+            }
+        }
+    }
+    @Published var launchAtLogin = false
+
+    private let bridge = EngineBridge()
+
+    init() {
+        let saved = UserDefaults.standard.object(forKey: "samekit.autoSync") as? Bool
+        self.autoSyncEnabled = saved ?? true
+        refreshLaunchAtLoginState()
+        Task {
+            await refreshStatus()
+            if self.autoSyncEnabled && self.isInitialized {
+                self.startBackgroundWatcher()
+            }
+        }
+    }
+
+    deinit {
+        bridge.stopWatcher()
+    }
+
+    var attentionCount: Int {
+        guard let status else { return 0 }
+        return status.conflicts.count + status.missingSecrets.count + status.oauthReminders.count
+    }
+
+    var menuBarSymbol: String {
+        if isSyncing {
+            return "arrow.triangle.2.circlepath.circle.fill"
+        }
+        if let status, !status.conflicts.isEmpty || !status.missingSecrets.isEmpty {
+            return "exclamationmark.triangle.fill"
+        }
+        if let status, !status.oauthReminders.isEmpty {
+            return "person.badge.key.fill"
+        }
+        return "square.stack.3d.up.fill"
+    }
+
+    var libraryRows: [LibraryItemRow] {
+        guard let status else { return [] }
+        var rows: [LibraryItemRow] = []
+        for profile in status.profiles {
+            for s in profile.skills {
+                rows.append(LibraryItemRow(kind: "skill", name: s, profile: profile.name))
+            }
+            for r in profile.rules {
+                rows.append(LibraryItemRow(kind: "rule", name: r, profile: profile.name))
+            }
+            for m in profile.mcps {
+                rows.append(LibraryItemRow(kind: "mcp", name: m, profile: profile.name))
+            }
+        }
+        return rows.sorted { lhs, rhs in
+            if lhs.profile != rhs.profile {
+                return lhs.profile < rhs.profile
+            }
+            if lhs.kind != rhs.kind {
+                return lhs.kind < rhs.kind
+            }
+            return lhs.name < rhs.name
+        }
+    }
+
+    func refreshStatus() async {
+        do {
+            let report: StatusReport = try await bridge.runJSON(["status"])
+            self.status = report
+            self.isInitialized = true
+            self.errorMessage = nil
+        } catch {
+            let msg = error.localizedDescription
+            if msg.contains("not initialized") {
+                self.isInitialized = false
+                self.status = nil
+                self.errorMessage = nil
+            } else {
+                self.errorMessage = msg
+            }
+        }
+    }
+
+    func initializeDefaultSetup(remote: String, profiles: String, defaultProfile: String) async {
+        isSyncing = true
+        defer { isSyncing = false }
+        var args = [
+            "init",
+            "--profiles", profiles,
+            "--default-profile", defaultProfile
+        ]
+        let trimmedRemote = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRemote.isEmpty {
+            args.append(contentsOf: ["--remote", trimmedRemote])
+        }
+        do {
+            _ = try await bridge.runRaw(args)
+            self.isInitialized = true
+            self.errorMessage = nil
+            self.lastActionNote = "Initialized SameKit"
+            await refreshStatus()
+            if autoSyncEnabled {
+                startBackgroundWatcher()
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func syncNow() async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            let report: SyncReport = try await bridge.runJSON(["sync"])
+            self.errorMessage = nil
+            if !report.conflicts.isEmpty {
+                self.lastActionNote = "\(report.conflicts.count) conflict(s) need review"
+            } else if report.actions.isEmpty {
+                self.lastActionNote = "Everything is up to date"
+            } else {
+                self.lastActionNote = "Synced \(report.actions.count) change(s)"
+            }
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleProfile(_ profileName: String) async {
+        guard let status else { return }
+        var next = status.activeProfiles
+        if let idx = next.firstIndex(of: profileName) {
+            if next.count == 1 {
+                self.errorMessage = "At least one profile must stay active."
+                return
+            }
+            next.remove(at: idx)
+        } else {
+            next.append(profileName)
+        }
+        do {
+            _ = try await bridge.runRaw(["profile", "set"] + next)
+            await syncNow()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func setDefaultProfile(_ profileName: String) async {
+        do {
+            _ = try await bridge.runRaw(["profile", "default", profileName])
+            self.lastActionNote = "New items default to '\(profileName)'"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleHarness(_ harnessId: String) async {
+        guard let status else { return }
+        var next = status.harnesses.filter { $0.enabled }.map { $0.harness }
+        if let idx = next.firstIndex(of: harnessId) {
+            if next.count == 1 {
+                self.errorMessage = "At least one harness must stay enabled."
+                return
+            }
+            next.remove(at: idx)
+        } else {
+            next.append(harnessId)
+        }
+        do {
+            _ = try await bridge.runRaw(["harness", "set"] + next)
+            self.lastActionNote = "Updated enabled harnesses"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func moveItem(_ itemKey: String, to targetProfile: String) async {
+        do {
+            _ = try await bridge.runRaw(["move", itemKey, targetProfile])
+            self.lastActionNote = "Moved \(itemKey) to \(targetProfile)"
+            await syncNow()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func ignoreItem(_ itemKey: String) async {
+        do {
+            _ = try await bridge.runRaw(["ignore", "add", itemKey])
+            self.lastActionNote = "Ignored \(itemKey) on this Mac"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func restoreIgnoredItem(_ itemKey: String) async {
+        do {
+            _ = try await bridge.runRaw(["ignore", "remove", itemKey])
+            self.lastActionNote = "Restored \(itemKey)"
+            await syncNow()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func resolveConflict(_ itemKey: String, winner: String) async {
+        do {
+            _ = try await bridge.runRaw(["resolve", itemKey, "--pick", winner])
+            self.lastActionNote = "Resolved \(itemKey) with \(winner)"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func saveSecret(name: String, value: String) async {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            _ = try await bridge.runRaw(["secret", "set", name], stdin: "\(trimmed)\n")
+            self.lastActionNote = "Saved \(name) to Keychain"
+            await syncNow()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func ackOauth(harness: String, server: String) async {
+        do {
+            _ = try await bridge.runRaw(["ack-oauth", harness, server])
+            self.lastActionNote = "Dismissed \(server) reminder"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func signInToOauth(_ oauth: OauthReminder) {
+        let safeServer = oauth.server.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }
+        // Close the menu bar popover so the user visibly sees Terminal or the target harness app come forward.
+        NSApp.keyWindow?.orderOut(nil)
+        switch oauth.harness {
+        case "codex":
+            openTerminalCommand("codex mcp login \(safeServer)")
+            self.lastActionNote = "Opened Terminal for `codex mcp login \(safeServer)`"
+        case "claude":
+            copyToClipboard("/mcp")
+            openTerminalCommand("echo 'Run /mcp in Claude Code to sign in to \(safeServer) (copied /mcp to clipboard)' && claude")
+            self.lastActionNote = "Opened Claude Code (/mcp copied to clipboard)"
+        case "gemini":
+            let cmd = "/mcp auth \(safeServer)"
+            copyToClipboard(cmd)
+            openTerminalCommand("echo 'Run \(cmd) in Gemini CLI to sign in (copied to clipboard)' && gemini")
+            self.lastActionNote = "Opened Gemini CLI (\(cmd) copied)"
+        case "cursor":
+            if let deepLink = URL(string: "cursor://settings/mcp"), NSWorkspace.shared.open(deepLink) {
+                self.lastActionNote = "Opened Cursor MCP settings"
+            } else if openInstalledApp(names: ["Cursor"]) {
+                self.lastActionNote = "Opened Cursor. Open Settings > MCP to sign in."
+            } else {
+                self.errorMessage = "Could not find Cursor.app in /Applications."
+            }
+        case "antigravity":
+            if openInstalledApp(names: ["Antigravity", "Antigravity IDE", "Google Antigravity"]) {
+                self.lastActionNote = "Opened Antigravity. Open MCP Servers to sign in on \(oauth.server)."
+            } else {
+                self.errorMessage = "Could not find Antigravity.app in /Applications."
+            }
+        default:
+            if let url = URL(string: oauth.url) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    private func openTerminalCommand(_ command: String) {
+        let escaped = command
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "\(escaped)"
+        end tell
+        """
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        try? proc.run()
+    }
+
+    @discardableResult
+    private func openInstalledApp(names: [String]) -> Bool {
+        for name in names {
+            let candidates = [
+                "/Applications/\(name).app",
+                "\(NSHomeDirectory())/Applications/\(name).app"
+            ]
+            for path in candidates where FileManager.default.fileExists(atPath: path) {
+                let url = URL(fileURLWithPath: path)
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                NSWorkspace.shared.openApplication(at: url, configuration: config)
+                return true
+            }
+        }
+        return false
+    }
+
+    private func copyToClipboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func openStoreInFinder() {
+        let storeURL = URL(fileURLWithPath: "\(NSHomeDirectory())/.samekit/store")
+        NSWorkspace.shared.open(storeURL)
+    }
+
+    func toggleLaunchAtLogin(_ enabled: Bool) {
+        if #available(macOS 13.0, *) {
+            do {
+                if enabled {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+                refreshLaunchAtLoginState()
+            } catch {
+                self.errorMessage = "Launch at Login requires running from the bundled SameKit.app."
+                refreshLaunchAtLoginState()
+            }
+        }
+    }
+
+    private func refreshLaunchAtLoginState() {
+        if #available(macOS 13.0, *) {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
+    }
+
+    private func startBackgroundWatcher() {
+        bridge.startWatcher(intervalSecs: 60) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.refreshStatus()
+            }
+        }
+    }
+}

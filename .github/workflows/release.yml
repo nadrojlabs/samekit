@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: tar.gz
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package CLI archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/samekit" dist/samekit
+          tar -czf "dist/samekit-${{ matrix.target }}.tar.gz" -C dist samekit
+          rm dist/samekit
+      - name: Package CLI archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/samekit.exe" "dist/samekit.exe"
+          Compress-Archive -Path "dist/samekit.exe" -DestinationPath "dist/samekit-${{ matrix.target }}.zip"
+          Remove-Item "dist/samekit.exe"
+      - name: Build and package macOS Menu Bar App (Apple Silicon)
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          mkdir -p /tmp/samekit-swift-bin /tmp/samekit-swift-cache dist/SameKit.app/Contents/MacOS dist/SameKit.app/Contents/Resources
+          swiftc \
+            -O \
+            -parse-as-library \
+            -sdk "$SDK" \
+            -module-cache-path /tmp/samekit-swift-cache \
+            -target arm64-apple-macosx14.0 \
+            -framework SwiftUI \
+            -framework AppKit \
+            -framework ServiceManagement \
+            -o /tmp/samekit-swift-bin/SameKit \
+            macos/Sources/SameKitApp/*.swift
+          cp macos/Info.plist dist/SameKit.app/Contents/Info.plist
+          cp /tmp/samekit-swift-bin/SameKit dist/SameKit.app/Contents/MacOS/SameKit
+          cp "target/${{ matrix.target }}/release/samekit" dist/SameKit.app/Contents/Resources/samekit
+          codesign --force --deep --sign - dist/SameKit.app
+          ditto -c -k --sequesterRsrc --keepParent dist/SameKit.app dist/SameKit-macos-arm64.app.zip
+          rm -rf dist/SameKit.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: samekit-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Prepare checksums
+        run: |
+          cd artifacts
+          sha256sum * > checksums.txt
+          cat checksums.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            gh release create "$TAG" artifacts/* --title "$TAG" --generate-notes
+          fi

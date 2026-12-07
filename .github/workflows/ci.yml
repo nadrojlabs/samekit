@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+
+  macos-app:
+    name: macOS Menu Bar App
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build SameKit.app
+        run: |
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          cargo build --release --locked
+          mkdir -p /tmp/samekit-swift-bin /tmp/samekit-swift-cache
+          swiftc \
+            -O \
+            -parse-as-library \
+            -sdk "$SDK" \
+            -module-cache-path /tmp/samekit-swift-cache \
+            -target arm64-apple-macosx14.0 \
+            -framework SwiftUI \
+            -framework AppKit \
+            -framework ServiceManagement \
+            -o /tmp/samekit-swift-bin/SameKit \
+            macos/Sources/SameKitApp/*.swift

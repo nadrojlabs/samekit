@@ -1,0 +1,441 @@
+use samekit::config::{load_machine_config, save_machine_config, SameKitPaths};
+use samekit::harnesses;
+use samekit::model::{Harness, ItemKey, ItemKind};
+use samekit::secrets::{FileSecretStore, SecretStore};
+use samekit::sync::{
+    build_status, import_from_harnesses, init_samekit, move_item_profile, resolve_conflict,
+    run_sync, InitOptions,
+};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use tempfile::TempDir;
+
+fn setup_all_five_harnesses(home: &Path) {
+    fs::create_dir_all(home.join(".gemini/config/skills")).unwrap();
+    fs::create_dir_all(home.join(".gemini/config/rules")).unwrap();
+    fs::create_dir_all(home.join(".claude/skills")).unwrap();
+    fs::create_dir_all(home.join(".cursor/skills")).unwrap();
+    fs::create_dir_all(home.join(".cursor/rules")).unwrap();
+    fs::create_dir_all(home.join(".codex/skills")).unwrap();
+    fs::create_dir_all(home.join(".gemini/skills")).unwrap();
+
+    // Seed pre-existing harness files that SameKit must preserve cleanly.
+    fs::write(
+        home.join(".claude/CLAUDE.md"),
+        "# My Personal Claude Notes\nDo not erase this.\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        "# Codex user settings\nmodel = \"gpt-5\"\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".gemini/settings.json"),
+        "{\n  \"theme\": \"dark\"\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        "{\n  \"hasCompletedOnboarding\": true\n}\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn cross_harness_import_two_way_sync_oauth_secrets_and_conflicts() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().to_path_buf();
+    setup_all_five_harnesses(&home);
+
+    // Seed a skill, a rule, an OAuth MCP (Atlassian), and an API-key MCP (GitHub) in Claude/Antigravity.
+    fs::create_dir_all(home.join(".claude/skills/review")).unwrap();
+    fs::write(
+        home.join(".claude/skills/review/SKILL.md"),
+        "# Review Skill\nCheck edge cases.\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".gemini/config/rules/concise.md"),
+        "Keep responses short and direct.\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "hasCompletedOnboarding": true,
+            "mcpServers": {
+                "atlassian": {
+                    "type": "http",
+                    "url": "https://mcp.atlassian.com/v1/sse"
+                },
+                "github": {
+                    "command": format!("{}/.local/bin/gh-mcp", home.display()),
+                    "args": ["--workspace", format!("{}/code", home.display())],
+                    "env": {
+                        "GITHUB_TOKEN": "ghp_secret_value_999"
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let paths = SameKitPaths::from_home(home.clone());
+    let secrets = FileSecretStore::new(paths.local_secrets_file.clone());
+
+    init_samekit(
+        &paths,
+        InitOptions {
+            remote: None,
+            active_profiles: vec!["shared".to_string()],
+            default_profile: "shared".to_string(),
+            harnesses: vec![],
+            machine_name: Some("dev-mac".to_string()),
+        },
+    )
+    .unwrap();
+
+    // 1. Import into store: should extract GITHUB_TOKEN into local secrets store.
+    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), false).unwrap();
+    assert!(imp.imported.contains(&"skill:review".to_string()));
+    assert!(imp.imported.contains(&"rule:concise".to_string()));
+    assert!(imp.imported.contains(&"mcp:atlassian".to_string()));
+    assert!(imp.imported.contains(&"mcp:github".to_string()));
+    assert_eq!(imp.extracted_secrets, vec!["GITHUB_GITHUB_TOKEN"]);
+
+    // Verify stored mcp.toml NEVER contains the raw secret or machine-specific home dir.
+    let mcp_toml = fs::read_to_string(paths.profile_dir("shared").join("mcp.toml")).unwrap();
+    assert!(!mcp_toml.contains("ghp_secret_value_999"));
+    assert!(mcp_toml.contains("${secret:GITHUB_GITHUB_TOKEN}"));
+    assert!(mcp_toml.contains("~/.local/bin/gh-mcp"));
+
+    // 2. Sync out to all 5 harnesses.
+    let sync1 = run_sync(&paths, &secrets, false, false).unwrap();
+    assert!(sync1.conflicts.is_empty());
+    assert!(sync1.missing_secrets.is_empty());
+
+    // Codex config.toml must preserve existing `model = "gpt-5"` comment & setting AND have both MCPs.
+    let codex_toml = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(codex_toml.contains("# Codex user settings"));
+    assert!(codex_toml.contains("model = \"gpt-5\""));
+    assert!(codex_toml.contains("[mcp_servers.atlassian]"));
+    assert!(codex_toml.contains("https://mcp.atlassian.com/v1/sse"));
+    assert!(codex_toml.contains("[mcp_servers.github]"));
+    assert!(codex_toml.contains("ghp_secret_value_999"));
+
+    // Claude CLAUDE.md must preserve user notes AND contain the synced rule.
+    let claude_md = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
+    assert!(claude_md.contains("Do not erase this."));
+    assert!(claude_md.contains("Keep responses short and direct."));
+
+    // Cursor rule must have .mdc frontmatter.
+    let cursor_mdc = fs::read_to_string(home.join(".cursor/rules/concise.mdc")).unwrap();
+    assert!(cursor_mdc.contains("alwaysApply: true"));
+    assert!(cursor_mdc.contains("Keep responses short and direct."));
+
+    // Gemini settings.json must preserve `theme: dark`.
+    let gemini_json = fs::read_to_string(home.join(".gemini/settings.json")).unwrap();
+    assert!(gemini_json.contains("\"theme\": \"dark\""));
+    assert!(gemini_json.contains("\"atlassian\""));
+
+    // OAuth reminder must fire for Codex/Cursor/Antigravity/Gemini, NOT Claude (where it originated).
+    assert!(sync1
+        .oauth_reminders
+        .iter()
+        .any(|r| r.harness == Harness::Codex && r.server == "atlassian"));
+    assert!(!sync1
+        .oauth_reminders
+        .iter()
+        .any(|r| r.harness == Harness::Claude && r.server == "atlassian"));
+
+    // 3. Two-way edit in Cursor propagates to store + all other harnesses.
+    fs::write(
+        home.join(".cursor/skills/review/SKILL.md"),
+        "# Review Skill\nCheck edge cases AND performance.\n",
+    )
+    .unwrap();
+    let sync2 = run_sync(&paths, &secrets, false, false).unwrap();
+    assert!(sync2.conflicts.is_empty());
+    assert!(sync2
+        .actions
+        .iter()
+        .any(|a| a.action == "pull" && a.item == "skill:review"));
+    let codex_skill = fs::read_to_string(home.join(".codex/skills/review/SKILL.md")).unwrap();
+    assert!(codex_skill.contains("AND performance."));
+
+    // 4. Divergent edits in Claude and Cursor trigger a conflict without clobbering either side.
+    fs::write(
+        home.join(".claude/skills/review/SKILL.md"),
+        "# Review Skill\nClaude version.\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".cursor/skills/review/SKILL.md"),
+        "# Review Skill\nCursor version.\n",
+    )
+    .unwrap();
+    let sync3 = run_sync(&paths, &secrets, false, false).unwrap();
+    assert_eq!(sync3.conflicts.len(), 1);
+    assert_eq!(sync3.conflicts[0].item, "skill:review");
+    assert!(
+        fs::read_to_string(home.join(".claude/skills/review/SKILL.md"))
+            .unwrap()
+            .contains("Claude version.")
+    );
+    assert!(
+        fs::read_to_string(home.join(".cursor/skills/review/SKILL.md"))
+            .unwrap()
+            .contains("Cursor version.")
+    );
+
+    // 5. Resolve conflict picking Cursor -> overwrites store and all harnesses cleanly.
+    resolve_conflict(
+        &paths,
+        &secrets,
+        &ItemKey::new(ItemKind::Skill, "review"),
+        "cursor",
+    )
+    .unwrap();
+    let claude_after = fs::read_to_string(home.join(".claude/skills/review/SKILL.md")).unwrap();
+    assert!(claude_after.contains("Cursor version."));
+    let status = build_status(&paths, &secrets).unwrap();
+    assert!(status.conflicts.is_empty());
+
+    // 6. Deletion in Antigravity propagates cleanly to store and other harnesses.
+    fs::remove_dir_all(home.join(".gemini/config/skills/review")).unwrap();
+    let sync4 = run_sync(&paths, &secrets, false, false).unwrap();
+    assert!(sync4
+        .actions
+        .iter()
+        .any(|a| a.action == "delete" && a.item == "skill:review"));
+    assert!(!home.join(".claude/skills/review").exists());
+    assert!(!home.join(".codex/skills/review").exists());
+}
+
+#[test]
+fn work_and_home_macs_sync_shared_items_via_git_without_leaking_work_profile() {
+    let tmp = TempDir::new().unwrap();
+    let bare_remote = tmp.path().join("remote.git");
+    let work_home = tmp.path().join("work-mac");
+    let home_home = tmp.path().join("home-mac");
+
+    // Create bare Git remote.
+    fs::create_dir_all(&bare_remote).unwrap();
+    let git_init = Command::new("git")
+        .args(["init", "--bare", "-b", "main"])
+        .arg(&bare_remote)
+        .output()
+        .unwrap();
+    assert!(git_init.status.success());
+
+    setup_all_five_harnesses(&work_home);
+    setup_all_five_harnesses(&home_home);
+
+    let work_paths = SameKitPaths::from_home(work_home.clone());
+    let home_paths = SameKitPaths::from_home(home_home.clone());
+    let work_secrets = FileSecretStore::new(work_paths.local_secrets_file.clone());
+    let home_secrets = FileSecretStore::new(home_paths.local_secrets_file.clone());
+
+    // Work Mac: active = [shared, work], default = work (prevents accidental leakage!).
+    init_samekit(
+        &work_paths,
+        InitOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            active_profiles: vec!["shared".to_string(), "work".to_string()],
+            default_profile: "work".to_string(),
+            harnesses: vec![Harness::Claude, Harness::Codex],
+            machine_name: Some("work-mac".to_string()),
+        },
+    )
+    .unwrap();
+
+    // Add a shared skill and a shared API-key MCP via import into `shared`.
+    fs::create_dir_all(work_home.join(".claude/skills/git-review")).unwrap();
+    fs::write(
+        work_home.join(".claude/skills/git-review/SKILL.md"),
+        "# Git Review\nAlways inspect diffs.\n",
+    )
+    .unwrap();
+    fs::write(
+        work_home.join(".claude.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": {
+                "brave": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+                    "env": {
+                        "BRAVE_API_KEY": "BSA_work_secret_key"
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    import_from_harnesses(&work_paths, &work_secrets, Some("shared"), false).unwrap();
+
+    // Now create a brand-new work-only skill directly in Claude Code.
+    fs::create_dir_all(work_home.join(".claude/skills/internal-deploy")).unwrap();
+    fs::write(
+        work_home.join(".claude/skills/internal-deploy/SKILL.md"),
+        "# Internal Deploy\nCompany prod cluster steps.\n",
+    )
+    .unwrap();
+
+    // Sync on Work Mac: adopts internal-deploy into `work`, syncs to Codex, pushes Git remote.
+    let work_sync = run_sync(&work_paths, &work_secrets, false, true).unwrap();
+    assert!(work_sync.git_pushed);
+    assert!(work_home
+        .join(".codex/skills/internal-deploy/SKILL.md")
+        .is_file());
+    assert!(work_paths
+        .profile_dir("work")
+        .join("skills/internal-deploy/SKILL.md")
+        .is_file());
+
+    // Home Mac: active = [shared, personal], default = shared.
+    init_samekit(
+        &home_paths,
+        InitOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            active_profiles: vec!["shared".to_string(), "personal".to_string()],
+            default_profile: "shared".to_string(),
+            harnesses: vec![Harness::Claude, Harness::Cursor],
+            machine_name: Some("home-mac".to_string()),
+        },
+    )
+    .unwrap();
+
+    let home_sync1 = run_sync(&home_paths, &home_secrets, false, true).unwrap();
+    assert!(home_sync1.conflicts.is_empty());
+
+    // Shared skill arrived on Home Mac across Claude & Cursor.
+    assert!(home_home
+        .join(".claude/skills/git-review/SKILL.md")
+        .is_file());
+    assert!(home_home
+        .join(".cursor/skills/git-review/SKILL.md")
+        .is_file());
+
+    // Work-only skill NEVER leaked to Home Mac harnesses!
+    assert!(!home_home.join(".claude/skills/internal-deploy").exists());
+    assert!(!home_home.join(".cursor/skills/internal-deploy").exists());
+
+    // Shared API-key MCP flagged missing secret on Home Mac (didn't write broken literal).
+    assert_eq!(home_sync1.missing_secrets.len(), 1);
+    assert_eq!(
+        home_sync1.missing_secrets[0].secret_name,
+        "BRAVE_BRAVE_API_KEY"
+    );
+    let home_mcps_before = harnesses::read_mcps(Harness::Cursor, &home_home).unwrap();
+    assert!(!home_mcps_before.contains_key("brave"));
+
+    // Once Home Mac sets the secret locally, next sync pushes `brave` cleanly.
+    home_secrets
+        .set("BRAVE_BRAVE_API_KEY", "BSA_home_secret_key")
+        .unwrap();
+    let home_sync2 = run_sync(&home_paths, &home_secrets, false, true).unwrap();
+    assert!(home_sync2.missing_secrets.is_empty());
+    let home_mcps_after = harnesses::read_mcps(Harness::Cursor, &home_home).unwrap();
+    assert!(home_mcps_after.contains_key("brave"));
+
+    // Promote `internal-deploy` from `work` -> `shared` on Work Mac, sync, and verify Home Mac gets it.
+    let (from, to) = move_item_profile(
+        &work_paths,
+        &ItemKey::new(ItemKind::Skill, "internal-deploy"),
+        "shared",
+    )
+    .unwrap();
+    assert_eq!(from, "work");
+    assert_eq!(to, "shared");
+    let work_sync2 = run_sync(&work_paths, &work_secrets, false, true).unwrap();
+    assert!(work_sync2.git_pushed);
+
+    let home_sync3 = run_sync(&home_paths, &home_secrets, false, true).unwrap();
+    assert!(home_sync3.git_pulled);
+    assert!(home_home
+        .join(".claude/skills/internal-deploy/SKILL.md")
+        .is_file());
+
+    // Test profile deactivation on Work Mac: deactivate `shared`, verify local harnesses remove it
+    // while store/profiles/shared keeps it intact.
+    let mut work_cfg = load_machine_config(&work_paths.machine_config).unwrap();
+    work_cfg.active_profiles = vec!["work".to_string()];
+    save_machine_config(&work_paths.machine_config, &work_cfg).unwrap();
+
+    let deact = run_sync(&work_paths, &work_secrets, false, false).unwrap();
+    assert!(deact.actions.iter().any(|a| a.action == "deactivate"));
+    assert!(!work_home.join(".claude/skills/git-review").exists());
+    assert!(work_paths
+        .profile_dir("shared")
+        .join("skills/git-review/SKILL.md")
+        .is_file());
+}
+
+#[test]
+fn skips_non_skill_wrapper_dirs_and_honors_machine_ignore_list() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().to_path_buf();
+    setup_all_five_harnesses(&home);
+
+    // Non-skill wrapper directory (no SKILL.md) + valid skill.
+    fs::create_dir_all(home.join(".claude/skills/synced/nested")).unwrap();
+    fs::write(
+        home.join(".claude/skills/synced/nested/README.md"),
+        "wrapper",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join(".claude/skills/real-skill")).unwrap();
+    fs::write(home.join(".claude/skills/real-skill/SKILL.md"), "# Real\n").unwrap();
+
+    // Machine-specific MCP that should be ignored.
+    fs::write(
+        home.join(".claude.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": {
+                "obsidian": { "command": "obsidian-mcp", "args": [] },
+                "callbluff": { "command": "callbluff", "args": ["mcp"] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let paths = SameKitPaths::from_home(home.clone());
+    let secrets = FileSecretStore::new(paths.local_secrets_file.clone());
+    init_samekit(
+        &paths,
+        InitOptions {
+            remote: None,
+            active_profiles: vec!["shared".to_string()],
+            default_profile: "shared".to_string(),
+            harnesses: vec![Harness::Claude, Harness::Cursor],
+            machine_name: Some("test-mac".to_string()),
+        },
+    )
+    .unwrap();
+
+    let mut cfg = load_machine_config(&paths.machine_config).unwrap();
+    cfg.ignored_items = vec!["mcp:obsidian".to_string()];
+    save_machine_config(&paths.machine_config, &cfg).unwrap();
+
+    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), false).unwrap();
+    assert!(imp.imported.contains(&"skill:real-skill".to_string()));
+    assert!(imp.imported.contains(&"mcp:callbluff".to_string()));
+    assert!(!imp.imported.contains(&"skill:synced".to_string()));
+    assert!(!imp.imported.contains(&"mcp:obsidian".to_string()));
+
+    let sync = run_sync(&paths, &secrets, false, false).unwrap();
+    assert!(sync.conflicts.is_empty());
+    assert!(home.join(".cursor/skills/real-skill/SKILL.md").is_file());
+    assert!(!home.join(".cursor/skills/synced").exists());
+    let cursor_mcps = harnesses::read_mcps(Harness::Cursor, &home).unwrap();
+    assert!(cursor_mcps.contains_key("callbluff"));
+    assert!(!cursor_mcps.contains_key("obsidian"));
+    // Ignored MCP remains intact in Claude Code.
+    let claude_mcps = harnesses::read_mcps(Harness::Claude, &home).unwrap();
+    assert!(claude_mcps.contains_key("obsidian"));
+}

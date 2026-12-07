@@ -4,8 +4,10 @@ use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "dev.samekit.secrets";
 
 pub trait SecretStore: Send + Sync {

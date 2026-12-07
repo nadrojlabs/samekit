@@ -82,6 +82,29 @@ jobs:
           codesign --force --deep --sign - dist/SameKit.app
           ditto -c -k --sequesterRsrc --keepParent dist/SameKit.app dist/SameKit-macos-arm64.app.zip
           rm -rf dist/SameKit.app
+      - name: Build and package macOS Menu Bar App (Intel)
+        if: matrix.target == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          mkdir -p /tmp/samekit-swift-bin /tmp/samekit-swift-cache dist/SameKit.app/Contents/MacOS dist/SameKit.app/Contents/Resources
+          swiftc \
+            -O \
+            -parse-as-library \
+            -sdk "$SDK" \
+            -module-cache-path /tmp/samekit-swift-cache \
+            -target x86_64-apple-macosx14.0 \
+            -framework SwiftUI \
+            -framework AppKit \
+            -framework ServiceManagement \
+            -o /tmp/samekit-swift-bin/SameKit \
+            macos/Sources/SameKitApp/*.swift
+          cp macos/Info.plist dist/SameKit.app/Contents/Info.plist
+          cp /tmp/samekit-swift-bin/SameKit dist/SameKit.app/Contents/MacOS/SameKit
+          cp "target/${{ matrix.target }}/release/samekit" dist/SameKit.app/Contents/Resources/samekit
+          codesign --force --deep --sign - dist/SameKit.app
+          ditto -c -k --sequesterRsrc --keepParent dist/SameKit.app dist/SameKit-macos-x86_64.app.zip
+          rm -rf dist/SameKit.app
       - uses: actions/upload-artifact@v4
         with:
           name: samekit-${{ matrix.target }}
@@ -97,8 +120,9 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Prepare checksums
+      - name: Prepare checksums and installers
         run: |
+          cp install.sh install.ps1 artifacts/
           cd artifacts
           sha256sum * > checksums.txt
           cat checksums.txt

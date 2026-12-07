@@ -17,10 +17,25 @@ pub struct MachineConfig {
     pub auto_push: bool,
     #[serde(default)]
     pub ignored_items: Vec<String>,
+    #[serde(default = "default_local_only_profiles")]
+    pub local_only_profiles: Vec<String>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_local_only_profiles() -> Vec<String> {
+    vec!["work".to_string(), "personal".to_string()]
+}
+
+impl MachineConfig {
+    pub fn is_local_only(&self, profile: &str) -> bool {
+        if profile == "shared" {
+            return false;
+        }
+        self.local_only_profiles.iter().any(|p| p == profile)
+    }
 }
 
 impl Default for MachineConfig {
@@ -33,6 +48,7 @@ impl Default for MachineConfig {
             git_remote: None,
             auto_push: true,
             ignored_items: Vec::new(),
+            local_only_profiles: default_local_only_profiles(),
         }
     }
 }
@@ -64,6 +80,7 @@ pub struct SameKitPaths {
     pub state_file: PathBuf,
     pub backups_dir: PathBuf,
     pub store_dir: PathBuf,
+    pub local_profiles_dir: PathBuf,
     pub local_secrets_file: PathBuf,
 }
 
@@ -75,6 +92,7 @@ impl SameKitPaths {
             state_file: root.join("state.json"),
             backups_dir: root.join("backups"),
             store_dir: root.join("store"),
+            local_profiles_dir: root.join("local-profiles"),
             local_secrets_file: root.join("secrets.local.json"),
             home,
             root,
@@ -93,8 +111,23 @@ impl SameKitPaths {
         self.store_dir.join("samekit.toml")
     }
 
+    /// Git-synced profile directory inside `~/.samekit/store/profiles/<profile>`.
     pub fn profile_dir(&self, profile: &str) -> PathBuf {
         self.store_dir.join("profiles").join(profile)
+    }
+
+    /// Machine-local profile directory inside `~/.samekit/local-profiles/<profile>` (never pushed to Git).
+    pub fn local_profile_dir(&self, profile: &str) -> PathBuf {
+        self.local_profiles_dir.join(profile)
+    }
+
+    /// Resolve the profile directory according to whether `profile` is local-only on this machine.
+    pub fn resolved_profile_dir(&self, profile: &str, local_only: bool) -> PathBuf {
+        if local_only && profile != "shared" {
+            self.local_profile_dir(profile)
+        } else {
+            self.profile_dir(profile)
+        }
     }
 }
 

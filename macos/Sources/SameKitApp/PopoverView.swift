@@ -5,9 +5,35 @@ private enum PopoverTab: String, CaseIterable {
     case library = "Library"
 }
 
+private enum LibraryFilter: String, CaseIterable {
+    case all = "All"
+    case skills = "Skills"
+    case rules = "Rules"
+    case mcps = "MCPs"
+
+    var kindKey: String? {
+        switch self {
+        case .all: return nil
+        case .skills: return "skill"
+        case .rules: return "rule"
+        case .mcps: return "mcp"
+        }
+    }
+
+    var cliPlural: String? {
+        switch self {
+        case .all: return nil
+        case .skills: return "skills"
+        case .rules: return "rules"
+        case .mcps: return "mcps"
+        }
+    }
+}
+
 struct PopoverView: View {
     @ObservedObject var appState: AppState
     @State private var selectedTab: PopoverTab = .overview
+    @State private var libraryFilter: LibraryFilter = .all
     @State private var searchText = ""
     @State private var secretDrafts: [String: String] = [:]
 
@@ -357,30 +383,89 @@ struct PopoverView: View {
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
 
-                HStack(spacing: 6) {
+                VStack(spacing: 6) {
                     ForEach(status.profiles) { profile in
-                        Button {
-                            Task { await appState.toggleProfile(profile.name) }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: profile.active ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 11))
-                                Text(profile.name)
-                                    .font(.system(size: 12, weight: .medium))
-                                Text("\(profile.totalCount)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await appState.toggleProfile(profile.name) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: profile.active ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(
+                                            profile.active
+                                                ? Color(red: 0.06, green: 0.46, blue: 0.43)
+                                                : Color.secondary.opacity(0.6)
+                                        )
+                                    Text(profile.name)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(profile.active ? .primary : .secondary)
+                                    Text("\(profile.totalCount)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                profile.active
-                                    ? Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.16)
-                                    : Color.primary.opacity(0.05),
-                                in: Capsule()
-                            )
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            if profile.name == "shared" {
+                                Label("Git", systemImage: "arrow.triangle.branch")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.12),
+                                        in: Capsule()
+                                    )
+                                    .help("Shared profile always syncs to Git across your Macs")
+                            } else {
+                                Menu {
+                                    Button {
+                                        Task { await appState.setProfileMode(profile.name, localOnly: true) }
+                                    } label: {
+                                        if profile.localOnly {
+                                            Label("Local to this Mac only", systemImage: "checkmark")
+                                        } else {
+                                            Text("Local to this Mac only")
+                                        }
+                                    }
+                                    Button {
+                                        Task { await appState.setProfileMode(profile.name, localOnly: false) }
+                                    } label: {
+                                        if !profile.localOnly {
+                                            Label("Sync via Git (across Macs)", systemImage: "checkmark")
+                                        } else {
+                                            Text("Sync via Git (across Macs)")
+                                        }
+                                    }
+                                } label: {
+                                    Label(
+                                        profile.localOnly ? "Local" : "Git",
+                                        systemImage: profile.localOnly ? "laptopcomputer" : "arrow.triangle.branch"
+                                    )
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(
+                                        profile.localOnly
+                                            ? Color.secondary
+                                            : Color(red: 0.06, green: 0.46, blue: 0.43)
+                                    )
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        profile.localOnly
+                                            ? Color.primary.opacity(0.06)
+                                            : Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.12),
+                                        in: Capsule()
+                                    )
+                                }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                                .help("Choose whether '\(profile.name)' stays local to this Mac or syncs via Git")
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .padding(.vertical, 1)
                     }
                 }
 
@@ -466,14 +551,61 @@ struct PopoverView: View {
     }
 
     private func librarySection(status: StatusReport) -> some View {
+        let localProfile = appState.primaryLocalProfile
         let filtered = appState.libraryRows.filter { row in
-            searchText.isEmpty
+            let matchesKind = libraryFilter.kindKey == nil || row.kind == libraryFilter.kindKey
+            let matchesSearch = searchText.isEmpty
                 || row.name.localizedCaseInsensitiveContains(searchText)
                 || row.kind.localizedCaseInsensitiveContains(searchText)
                 || row.profile.localizedCaseInsensitiveContains(searchText)
+            return matchesKind && matchesSearch
         }
 
         return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach(LibraryFilter.allCases, id: \.self) { filter in
+                    Button {
+                        libraryFilter = filter
+                    } label: {
+                        Text(filter.rawValue)
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                libraryFilter == filter
+                                    ? Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.18)
+                                    : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+
+            if let plural = libraryFilter.cliPlural, !filtered.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Move all \(plural):")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("All to shared") {
+                        Task { await appState.moveAll(kind: plural, to: "shared") }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Button("All to \(localProfile)") {
+                        Task { await appState.moveAll(kind: plural, to: localProfile) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+            }
+
             TextField("Filter skills, rules, MCPs...", text: $searchText)
                 .textFieldStyle(.roundedBorder)
                 .font(.caption)
@@ -490,7 +622,7 @@ struct PopoverView: View {
                         Image(systemName: row.symbolName)
                             .font(.system(size: 11))
                             .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
-                            .frame(width: 16)
+                            .frame(width: 15)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(row.name)
                                 .font(.system(size: 12, weight: .medium))
@@ -500,31 +632,34 @@ struct PopoverView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Menu {
-                            ForEach(status.profiles) { p in
-                                Button {
-                                    Task { await appState.moveItem(row.key, to: p.name) }
-                                } label: {
-                                    if p.name == row.profile {
-                                        Label(p.name, systemImage: "checkmark")
-                                    } else {
-                                        Text("Move to \(p.name)")
-                                    }
-                                }
+
+                        // One-click inline switch between `shared` (Git) and this Mac's local profile (`work`/`personal`).
+                        HStack(spacing: 2) {
+                            profileTogglePill(
+                                title: "shared",
+                                selected: row.profile == "shared"
+                            ) {
+                                Task { await appState.moveItem(row.key, to: "shared") }
                             }
-                            Divider()
-                            Button("Ignore on this Mac", role: .destructive) {
-                                Task { await appState.ignoreItem(row.key) }
+                            profileTogglePill(
+                                title: localProfile,
+                                selected: row.profile == localProfile
+                            ) {
+                                Task { await appState.moveItem(row.key, to: localProfile) }
                             }
-                        } label: {
-                            Text(row.profile)
-                                .font(.system(size: 11, weight: .medium))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
+                        .padding(2)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+
+                        Button {
+                            Task { await appState.ignoreItem(row.key) }
+                        } label: {
+                            Image(systemName: "eye.slash")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Ignore \(row.key) on this Mac")
                     }
                     .padding(.vertical, 2)
                 }
@@ -554,6 +689,27 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+    }
+
+    private func profileTogglePill(
+        title: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? .white : .secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    selected
+                        ? Color(red: 0.06, green: 0.46, blue: 0.43)
+                        : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var footerBar: some View {

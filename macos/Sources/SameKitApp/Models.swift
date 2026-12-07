@@ -100,6 +100,7 @@ struct ProfileSummary: Codable, Identifiable, Hashable {
     let name: String
     let active: Bool
     let isDefault: Bool
+    let localOnly: Bool
     let skills: [String]
     let rules: [String]
     let mcps: [String]
@@ -107,6 +108,7 @@ struct ProfileSummary: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case name, active, skills, rules, mcps
         case isDefault = "is_default"
+        case localOnly = "local_only"
     }
 
     var totalCount: Int {

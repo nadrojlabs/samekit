@@ -57,6 +57,17 @@ final class AppState: ObservableObject {
         return "square.stack.3d.up.fill"
     }
 
+    var primaryLocalProfile: String {
+        guard let status else { return "personal" }
+        if let activeNonShared = status.activeProfiles.first(where: { $0 != "shared" }) {
+            return activeNonShared
+        }
+        if status.defaultProfile != "shared" {
+            return status.defaultProfile
+        }
+        return "personal"
+    }
+
     var libraryRows: [LibraryItemRow] {
         guard let status else { return [] }
         var rows: [LibraryItemRow] = []
@@ -176,6 +187,19 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setProfileMode(_ profileName: String, localOnly: Bool) async {
+        let mode = localOnly ? "local" : "git"
+        do {
+            _ = try await bridge.runRaw(["profile", "mode", profileName, mode])
+            self.lastActionNote = localOnly
+                ? "'\(profileName)' is now local to this Mac only"
+                : "'\(profileName)' now syncs via Git across Macs"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
     func toggleHarness(_ harnessId: String) async {
         guard let status else { return }
         var next = status.harnesses.filter { $0.enabled }.map { $0.harness }
@@ -200,8 +224,18 @@ final class AppState: ObservableObject {
     func moveItem(_ itemKey: String, to targetProfile: String) async {
         do {
             _ = try await bridge.runRaw(["move", itemKey, targetProfile])
-            self.lastActionNote = "Moved \(itemKey) to \(targetProfile)"
-            await syncNow()
+            self.lastActionNote = "Moved \(itemKey) to \(targetProfile) (click Sync to push)"
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func moveAll(kind: String, to targetProfile: String) async {
+        do {
+            _ = try await bridge.runRaw(["move-all", kind, targetProfile])
+            self.lastActionNote = "Moved all \(kind) to \(targetProfile) (click Sync to push)"
+            await refreshStatus()
         } catch {
             self.errorMessage = error.localizedDescription
         }

@@ -25,6 +25,7 @@ pub struct InitOptions {
 pub fn init_samekit(paths: &SameKitPaths, opts: InitOptions) -> Result<MachineConfig> {
     std::fs::create_dir_all(&paths.root)?;
     std::fs::create_dir_all(&paths.backups_dir)?;
+    std::fs::create_dir_all(&paths.local_profiles_dir)?;
 
     GitTransport::init_store_repo(&paths.store_dir, opts.remote.as_deref())?;
 
@@ -42,10 +43,6 @@ pub fn init_samekit(paths: &SameKitPaths, opts: InitOptions) -> Result<MachineCo
     if !store_cfg.profiles.contains(&opts.default_profile) {
         store_cfg.profiles.push(opts.default_profile.clone());
     }
-    for p in &store_cfg.profiles {
-        store::ensure_profile_dirs(paths, p)?;
-    }
-    save_store_config(&paths.store_config_path(), &store_cfg)?;
 
     let mut machine = if paths.machine_config.is_file() {
         load_machine_config(&paths.machine_config)?
@@ -66,6 +63,10 @@ pub fn init_samekit(paths: &SameKitPaths, opts: InitOptions) -> Result<MachineCo
         machine.git_remote = opts.remote;
     }
 
+    for p in &store_cfg.profiles {
+        store::ensure_profile_dirs(paths, p, machine.is_local_only(p))?;
+    }
+    save_store_config(&paths.store_config_path(), &store_cfg)?;
     save_machine_config(&paths.machine_config, &machine)?;
     if !paths.state_file.is_file() {
         save_state(&paths.state_file, &SyncState::default())?;
@@ -78,6 +79,7 @@ pub fn import_from_harnesses(
     paths: &SameKitPaths,
     secrets: &dyn SecretStore,
     target_profile: Option<&str>,
+    only_kind: Option<ItemKind>,
     dry_run: bool,
 ) -> Result<ImportReport> {
     let machine = load_machine_config(&paths.machine_config)?;
@@ -86,7 +88,7 @@ pub fn import_from_harnesses(
         .to_string();
     let enabled = harnesses::active_harnesses(&paths.home, &machine.enabled_harnesses);
     let mut state = load_state(&paths.state_file)?;
-    let existing_store = store::load_merged_active_items(paths, &machine.active_profiles)?;
+    let existing_store = store::load_merged_active_items(paths, &machine)?;
 
     let mut report = ImportReport {
         dry_run,
@@ -100,6 +102,11 @@ pub fn import_from_harnesses(
     for harness in &enabled {
         let raw_items = harnesses::read_all_items(*harness, &paths.home)?;
         for (key, item) in raw_items {
+            if let Some(filter) = only_kind {
+                if key.kind != filter {
+                    continue;
+                }
+            }
             if ignored_set.contains(key.canonical_id().as_str()) {
                 continue;
             }
@@ -137,7 +144,7 @@ pub fn import_from_harnesses(
                 store_cfg.profiles.push(profile.clone());
                 save_store_config(&paths.store_config_path(), &store_cfg)?;
             }
-            store::write_item_to_profile(paths, &profile, &item)?;
+            store::write_item_to_profile(paths, &machine, &profile, &item)?;
 
             // Record baseline for every harness that already has an identical copy.
             let mut harness_hashes = BTreeMap::new();
@@ -201,7 +208,7 @@ pub fn run_sync(
     }
 
     // 2. Load merged active store items and snapshot every enabled harness.
-    let mut store_items = store::load_merged_active_items(paths, &machine.active_profiles)?;
+    let mut store_items = store::load_merged_active_items(paths, &machine)?;
     let mut harness_maps: BTreeMap<Harness, BTreeMap<ItemKey, SyncItem>> = BTreeMap::new();
     for harness in &enabled {
         let raw = harnesses::read_all_items(*harness, &paths.home)?;
@@ -338,8 +345,10 @@ pub fn run_sync(
                 });
 
                 if !dry_run {
-                    store::write_item_to_profile(paths, &target_prof, &canonical_item)?;
-                    store_mutated = true;
+                    store::write_item_to_profile(paths, &machine, &target_prof, &canonical_item)?;
+                    if !machine.is_local_only(&target_prof) {
+                        store_mutated = true;
+                    }
                 }
 
                 let mut new_harness_hashes = BTreeMap::new();
@@ -543,8 +552,10 @@ pub fn run_sync(
                 detail: format!("deleted in {} -> propagating deletion", del_from),
             });
             if !dry_run {
-                store::remove_item_from_profile(paths, &prof, &key)?;
-                store_mutated = true;
+                store::remove_item_from_profile(paths, &machine, &prof, &key)?;
+                if !machine.is_local_only(&prof) {
+                    store_mutated = true;
+                }
                 for harness in &enabled {
                     if present_in.contains_key(harness) {
                         remove_item_from_harness(paths, &run_id, *harness, &key)?;
@@ -631,8 +642,10 @@ pub fn run_sync(
             });
 
             if !dry_run {
-                store::write_item_to_profile(paths, &prof, &canonical_item)?;
-                store_mutated = true;
+                store::write_item_to_profile(paths, &machine, &prof, &canonical_item)?;
+                if !machine.is_local_only(&prof) {
+                    store_mutated = true;
+                }
                 store_items.insert(key.clone(), (prof.clone(), canonical_item.clone()));
             }
 
@@ -766,7 +779,7 @@ pub fn resolve_conflict(
     let id = key.canonical_id();
     let run_id = format!("{}", now_epoch());
 
-    let store_items = store::load_merged_active_items(paths, &machine.active_profiles)?;
+    let store_items = store::load_merged_active_items(paths, &machine)?;
     let owning_profile = store_items
         .get(key)
         .map(|(p, _)| p.clone())
@@ -793,7 +806,7 @@ pub fn resolve_conflict(
     match winning_item {
         Some(item) => {
             let hash = item.content_hash();
-            store::write_item_to_profile(paths, &owning_profile, &item)?;
+            store::write_item_to_profile(paths, &machine, &owning_profile, &item)?;
             let mut harness_hashes = BTreeMap::new();
             for harness in &enabled {
                 let pushed = push_item_to_harness(
@@ -822,7 +835,7 @@ pub fn resolve_conflict(
             );
         }
         None => {
-            store::remove_item_from_profile(paths, &owning_profile, key)?;
+            store::remove_item_from_profile(paths, &machine, &owning_profile, key)?;
             for harness in &enabled {
                 remove_item_from_harness(paths, &run_id, *harness, key)?;
             }
@@ -843,10 +856,11 @@ pub fn move_item_profile(
     key: &ItemKey,
     target_profile: &str,
 ) -> Result<(String, String)> {
+    let machine = load_machine_config(&paths.machine_config)?;
     let mut store_cfg = load_store_config(&paths.store_config_path())?;
     let mut found: Option<(String, SyncItem)> = None;
     for prof in &store_cfg.profiles {
-        let items = store::load_profile_items(paths, prof)?;
+        let items = store::load_profile_items(paths, &machine, prof)?;
         if let Some(item) = items.get(key) {
             found = Some((prof.clone(), item.clone()));
             break;
@@ -869,8 +883,8 @@ pub fn move_item_profile(
         save_store_config(&paths.store_config_path(), &store_cfg)?;
     }
 
-    store::write_item_to_profile(paths, target_profile, &item)?;
-    store::remove_item_from_profile(paths, &from_profile, key)?;
+    store::write_item_to_profile(paths, &machine, target_profile, &item)?;
+    store::remove_item_from_profile(paths, &machine, &from_profile, key)?;
 
     let mut state = load_state(&paths.state_file)?;
     if let Some(base) = state.items.get_mut(&key.canonical_id()) {
@@ -879,6 +893,84 @@ pub fn move_item_profile(
     }
 
     Ok((from_profile, target_profile.to_string()))
+}
+
+/// Move every item of `kind` across all profiles into `target_profile` in one batch.
+pub fn move_all_kind_to_profile(
+    paths: &SameKitPaths,
+    kind: ItemKind,
+    target_profile: &str,
+) -> Result<Vec<String>> {
+    let machine = load_machine_config(&paths.machine_config)?;
+    let mut store_cfg = load_store_config(&paths.store_config_path())?;
+    if !store_cfg.profiles.iter().any(|p| p == target_profile) {
+        store_cfg.profiles.push(target_profile.to_string());
+        save_store_config(&paths.store_config_path(), &store_cfg)?;
+    }
+
+    let mut state = load_state(&paths.state_file)?;
+    let mut moved = Vec::new();
+
+    for prof in store_cfg.profiles.clone() {
+        if prof == target_profile {
+            continue;
+        }
+        let items = store::load_profile_items(paths, &machine, &prof)?;
+        for (key, item) in items {
+            if key.kind != kind {
+                continue;
+            }
+            store::write_item_to_profile(paths, &machine, target_profile, &item)?;
+            store::remove_item_from_profile(paths, &machine, &prof, &key)?;
+            let id = key.canonical_id();
+            if let Some(base) = state.items.get_mut(&id) {
+                base.profile = target_profile.to_string();
+            }
+            moved.push(id);
+        }
+    }
+
+    save_state(&paths.state_file, &state)?;
+    Ok(moved)
+}
+
+/// Switch a profile between local-only (`~/.samekit/local-profiles/<p>`) and Git-synced (`~/.samekit/store/profiles/<p>`).
+pub fn set_profile_mode(paths: &SameKitPaths, profile: &str, local_only: bool) -> Result<usize> {
+    if profile == "shared" && local_only {
+        anyhow::bail!("The 'shared' profile is always synced via Git and cannot be local-only.");
+    }
+
+    let mut machine = load_machine_config(&paths.machine_config)?;
+    let was_local = machine.is_local_only(profile);
+
+    let from_dir = paths.resolved_profile_dir(profile, was_local);
+    let to_dir = paths.resolved_profile_dir(profile, local_only);
+
+    let mut migrated = 0usize;
+    if was_local != local_only {
+        let items = store::load_profile_items_from_dir(&from_dir)?;
+        store::ensure_profile_dirs(paths, profile, local_only)?;
+        for (key, item) in &items {
+            store::write_item_to_dir(&to_dir, item)?;
+            let _ = store::remove_item_from_dir(&from_dir, key);
+            migrated += 1;
+        }
+        if from_dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&from_dir);
+        }
+
+        if local_only {
+            if !machine.local_only_profiles.iter().any(|p| p == profile) {
+                machine.local_only_profiles.push(profile.to_string());
+                machine.local_only_profiles.sort();
+            }
+        } else {
+            machine.local_only_profiles.retain(|p| p != profile);
+        }
+        save_machine_config(&paths.machine_config, &machine)?;
+    }
+
+    Ok(migrated)
 }
 
 pub fn build_status(paths: &SameKitPaths, secrets: &dyn SecretStore) -> Result<StatusReport> {
@@ -917,15 +1009,10 @@ pub fn build_status(paths: &SameKitPaths, secrets: &dyn SecretStore) -> Result<S
         });
     }
 
-    let profiles = store::summarize_profiles(
-        paths,
-        &store_cfg.profiles,
-        &machine.active_profiles,
-        &machine.default_profile,
-    )?;
+    let profiles = store::summarize_profiles(paths, &store_cfg.profiles, &machine)?;
 
     // Inspect active MCPs for missing local secrets.
-    let active_items = store::load_merged_active_items(paths, &machine.active_profiles)?;
+    let active_items = store::load_merged_active_items(paths, &machine)?;
     let mut missing_secrets = Vec::new();
     for (_, item) in active_items.values() {
         if let SyncItem::Mcp(server) = item {

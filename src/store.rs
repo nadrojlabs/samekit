@@ -1,4 +1,4 @@
-use crate::config::SameKitPaths;
+use crate::config::{MachineConfig, SameKitPaths};
 use crate::model::{
     ItemKey, ItemKind, McpServer, McpTransport, ProfileSummary, RuleDoc, SkillBundle, SyncItem,
 };
@@ -14,21 +14,17 @@ struct McpProfileFile {
     servers: BTreeMap<String, McpTransport>,
 }
 
-/// Ensure profile directory skeleton exists in `~/.samekit/store/profiles/<profile>/`.
-pub fn ensure_profile_dirs(paths: &SameKitPaths, profile: &str) -> Result<()> {
-    let dir = paths.profile_dir(profile);
+/// Ensure profile directory skeleton exists in either the local-only folder or Git store.
+pub fn ensure_profile_dirs(paths: &SameKitPaths, profile: &str, local_only: bool) -> Result<()> {
+    let dir = paths.resolved_profile_dir(profile, local_only);
     fs::create_dir_all(dir.join("skills"))?;
     fs::create_dir_all(dir.join("rules"))?;
     Ok(())
 }
 
-/// Load all items belonging to a single profile.
-pub fn load_profile_items(
-    paths: &SameKitPaths,
-    profile: &str,
-) -> Result<BTreeMap<ItemKey, SyncItem>> {
+/// Load all items belonging to a single profile from a concrete directory.
+pub fn load_profile_items_from_dir(dir: &Path) -> Result<BTreeMap<ItemKey, SyncItem>> {
     let mut out = BTreeMap::new();
-    let dir = paths.profile_dir(profile);
     if !dir.is_dir() {
         return Ok(out);
     }
@@ -94,15 +90,25 @@ pub fn load_profile_items(
     Ok(out)
 }
 
+/// Load all items belonging to a single profile according to `machine`'s local-only rules.
+pub fn load_profile_items(
+    paths: &SameKitPaths,
+    machine: &MachineConfig,
+    profile: &str,
+) -> Result<BTreeMap<ItemKey, SyncItem>> {
+    let dir = paths.resolved_profile_dir(profile, machine.is_local_only(profile));
+    load_profile_items_from_dir(&dir)
+}
+
 /// Merge all active profiles in precedence order (later profiles override earlier profiles).
 /// Returns `(owning_profile, SyncItem)` for each active item key.
 pub fn load_merged_active_items(
     paths: &SameKitPaths,
-    active_profiles: &[String],
+    machine: &MachineConfig,
 ) -> Result<BTreeMap<ItemKey, (String, SyncItem)>> {
     let mut merged = BTreeMap::new();
-    for profile in active_profiles {
-        let items = load_profile_items(paths, profile)?;
+    for profile in &machine.active_profiles {
+        let items = load_profile_items(paths, machine, profile)?;
         for (key, item) in items {
             merged.insert(key, (profile.clone(), item));
         }
@@ -113,12 +119,11 @@ pub fn load_merged_active_items(
 pub fn summarize_profiles(
     paths: &SameKitPaths,
     all_profiles: &[String],
-    active_profiles: &[String],
-    default_profile: &str,
+    machine: &MachineConfig,
 ) -> Result<Vec<ProfileSummary>> {
     let mut summaries = Vec::new();
     for profile in all_profiles {
-        let items = load_profile_items(paths, profile)?;
+        let items = load_profile_items(paths, machine, profile)?;
         let mut skills = Vec::new();
         let mut rules = Vec::new();
         let mut mcps = Vec::new();
@@ -131,8 +136,9 @@ pub fn summarize_profiles(
         }
         summaries.push(ProfileSummary {
             name: profile.clone(),
-            active: active_profiles.iter().any(|p| p == profile),
-            is_default: profile == default_profile,
+            active: machine.active_profiles.iter().any(|p| p == profile),
+            is_default: profile == &machine.default_profile,
+            local_only: machine.is_local_only(profile),
             skills,
             rules,
             mcps,
@@ -141,9 +147,9 @@ pub fn summarize_profiles(
     Ok(summaries)
 }
 
-pub fn write_item_to_profile(paths: &SameKitPaths, profile: &str, item: &SyncItem) -> Result<()> {
-    ensure_profile_dirs(paths, profile)?;
-    let dir = paths.profile_dir(profile);
+pub fn write_item_to_dir(dir: &Path, item: &SyncItem) -> Result<()> {
+    fs::create_dir_all(dir.join("skills"))?;
+    fs::create_dir_all(dir.join("rules"))?;
     match item {
         SyncItem::Skill(bundle) => {
             let skill_dir = dir.join("skills").join(&bundle.name);
@@ -172,12 +178,17 @@ pub fn write_item_to_profile(paths: &SameKitPaths, profile: &str, item: &SyncIte
     Ok(())
 }
 
-pub fn remove_item_from_profile(
+pub fn write_item_to_profile(
     paths: &SameKitPaths,
+    machine: &MachineConfig,
     profile: &str,
-    key: &ItemKey,
-) -> Result<bool> {
-    let dir = paths.profile_dir(profile);
+    item: &SyncItem,
+) -> Result<()> {
+    let dir = paths.resolved_profile_dir(profile, machine.is_local_only(profile));
+    write_item_to_dir(&dir, item)
+}
+
+pub fn remove_item_from_dir(dir: &Path, key: &ItemKey) -> Result<bool> {
     match key.kind {
         ItemKind::Skill => {
             let skill_dir = dir.join("skills").join(&key.name);
@@ -210,6 +221,16 @@ pub fn remove_item_from_profile(
             Ok(removed)
         }
     }
+}
+
+pub fn remove_item_from_profile(
+    paths: &SameKitPaths,
+    machine: &MachineConfig,
+    profile: &str,
+    key: &ItemKey,
+) -> Result<bool> {
+    let dir = paths.resolved_profile_dir(profile, machine.is_local_only(profile));
+    remove_item_from_dir(&dir, key)
 }
 
 pub fn read_skill_dir(name: &str, dir: &Path) -> Result<SkillBundle> {

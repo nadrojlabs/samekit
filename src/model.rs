@@ -339,6 +339,8 @@ pub struct ProfileSummary {
     pub name: String,
     pub active: bool,
     pub is_default: bool,
+    #[serde(default)]
+    pub local_only: bool,
     pub skills: Vec<String>,
     pub rules: Vec<String>,
     pub mcps: Vec<String>,

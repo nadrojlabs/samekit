@@ -30,7 +30,8 @@ samekit init --remote git@github.com:you/my-samekit.git --profiles shared,person
 
 # 2. Preview importing your existing skills, rules, and MCPs
 samekit import --dry-run
-samekit import --profile shared
+samekit import --only skills --profile shared
+samekit import --only mcps --profile work
 
 # 3. Run a two-way sync across all installed harnesses and Git
 samekit sync --dry-run
@@ -50,15 +51,17 @@ samekit status
 
 ```bash
 samekit init [--remote <url>] [--profiles shared,work] [--default-profile work]
-samekit import [--profile <name>] [--dry-run] [--json]
+samekit import [--profile <name>] [--only skills|rules|mcps] [--dry-run] [--json]
 samekit sync [--dry-run] [--no-git] [--json]
 samekit status [--json]
 samekit watch [--interval-secs 60] [--no-git] [--json]
-samekit profile list | set <profiles...> | default <profile>
+samekit profile list | set <profiles...> | default <profile> | mode <profile> <local|git>
 samekit move <skill|rule|mcp>:<name> <target-profile>
+samekit move-all <skills|rules|mcps> <target-profile>
 samekit resolve <skill|rule|mcp>:<name> --pick <store|antigravity|claude|cursor|codex|gemini>
 samekit secret set <name> [value] | list | delete <name>
 samekit ignore add <skill|rule|mcp>:<name> | remove <item> | list
+samekit harness set <harnesses...> | auto
 samekit ack-oauth <harness> <server>
 ```
 

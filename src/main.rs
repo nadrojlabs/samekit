@@ -4,13 +4,13 @@ use owo_colors::OwoColorize;
 use samekit::config::{
     load_machine_config, load_store_config, save_machine_config, save_store_config, SameKitPaths,
 };
-use samekit::model::{Harness, ItemKey};
+use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::default_secret_store;
 use samekit::state::{load_state, save_state};
 use samekit::store;
 use samekit::sync::{
-    build_status, import_from_harnesses, init_samekit, move_item_profile, resolve_conflict,
-    run_sync, InitOptions,
+    build_status, import_from_harnesses, init_samekit, move_all_kind_to_profile, move_item_profile,
+    resolve_conflict, run_sync, set_profile_mode, InitOptions,
 };
 use samekit::watch::run_watch;
 use std::path::PathBuf;
@@ -60,6 +60,9 @@ enum Commands {
         /// Target profile (defaults to this machine's default_profile)
         #[arg(long)]
         profile: Option<String>,
+        /// Only import one item kind: skills, rules, or mcps
+        #[arg(long)]
+        only: Option<String>,
         /// Preview what would be imported without writing anything
         #[arg(long)]
         dry_run: bool,
@@ -98,6 +101,14 @@ enum Commands {
     Move {
         /// Item key formatted as <skill|rule|mcp>:<name>
         item: String,
+        /// Destination profile (e.g. shared, work, personal)
+        target_profile: String,
+    },
+
+    /// Move all items of one kind (skills, rules, or mcps) into a target profile
+    MoveAll {
+        /// Item kind: skills, rules, or mcps
+        kind: String,
         /// Destination profile (e.g. shared, work, personal)
         target_profile: String,
     },
@@ -170,6 +181,13 @@ enum ProfileCommands {
     },
     /// Set the default profile for newly created items on this machine
     Default { profile: String },
+    /// Switch a profile between local-only (stays on this Mac) and git (synced across Macs)
+    Mode {
+        /// Profile name (e.g. work or personal; shared is always git)
+        profile: String,
+        /// Storage mode: local or git
+        mode: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -233,9 +251,22 @@ fn main() -> Result<()> {
             }
         }
 
-        Commands::Import { profile, dry_run } => {
-            let report =
-                import_from_harnesses(&paths, secrets.as_ref(), profile.as_deref(), dry_run)?;
+        Commands::Import {
+            profile,
+            only,
+            dry_run,
+        } => {
+            let only_kind = match only {
+                Some(raw) => Some(raw.parse::<ItemKind>()?),
+                None => None,
+            };
+            let report = import_from_harnesses(
+                &paths,
+                secrets.as_ref(),
+                profile.as_deref(),
+                only_kind,
+                dry_run,
+            )?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -365,11 +396,13 @@ fn main() -> Result<()> {
                 println!("\nProfiles:");
                 for p in &report.profiles {
                     let marker = if p.active { "*" } else { " " };
-                    let def = if p.is_default { " (default)" } else { "" };
+                    let mode = if p.local_only { "local" } else { "git" };
+                    let def = if p.is_default { ", default" } else { "" };
                     println!(
-                        "  {} {}{} -> {} skill(s), {} rule(s), {} mcp(s)",
+                        "  {} {} ({}{}) -> {} skill(s), {} rule(s), {} mcp(s)",
                         marker,
                         p.name,
+                        mode,
                         def,
                         p.skills.len(),
                         p.rules.len(),
@@ -428,22 +461,19 @@ fn main() -> Result<()> {
             ProfileCommands::List => {
                 let machine = load_machine_config(&paths.machine_config)?;
                 let store_cfg = load_store_config(&paths.store_config_path())?;
-                let summaries = store::summarize_profiles(
-                    &paths,
-                    &store_cfg.profiles,
-                    &machine.active_profiles,
-                    &machine.default_profile,
-                )?;
+                let summaries = store::summarize_profiles(&paths, &store_cfg.profiles, &machine)?;
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&summaries)?);
                 } else {
                     for p in summaries {
                         let status = if p.active { "active" } else { "inactive" };
+                        let mode = if p.local_only { "local" } else { "git" };
                         let def = if p.is_default { ", default" } else { "" };
                         println!(
-                            "  {:<12} ({}{}) - {} skill(s), {} rule(s), {} mcp(s)",
+                            "  {:<12} ({}, {}{}) - {} skill(s), {} rule(s), {} mcp(s)",
                             p.name,
                             status,
+                            mode,
                             def,
                             p.skills.len(),
                             p.rules.len(),
@@ -459,7 +489,7 @@ fn main() -> Result<()> {
                     if !store_cfg.profiles.contains(p) {
                         store_cfg.profiles.push(p.clone());
                     }
-                    store::ensure_profile_dirs(&paths, p)?;
+                    store::ensure_profile_dirs(&paths, p, machine.is_local_only(p))?;
                 }
                 save_store_config(&paths.store_config_path(), &store_cfg)?;
                 machine.active_profiles = profiles;
@@ -481,7 +511,7 @@ fn main() -> Result<()> {
                     store_cfg.profiles.push(profile.clone());
                     save_store_config(&paths.store_config_path(), &store_cfg)?;
                 }
-                store::ensure_profile_dirs(&paths, &profile)?;
+                store::ensure_profile_dirs(&paths, &profile, machine.is_local_only(&profile))?;
                 machine.default_profile = profile.clone();
                 save_machine_config(&paths.machine_config, &machine)?;
                 if cli.json {
@@ -494,7 +524,66 @@ fn main() -> Result<()> {
                     );
                 }
             }
+            ProfileCommands::Mode { profile, mode } => {
+                let local_only = match mode.trim().to_ascii_lowercase().as_str() {
+                    "local" | "local-only" => true,
+                    "git" | "shared" | "sync" => false,
+                    other => {
+                        anyhow::bail!("Unknown mode '{other}'. Expected 'local' or 'git'.")
+                    }
+                };
+                let migrated = set_profile_mode(&paths, &profile, local_only)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "profile": profile,
+                            "local_only": local_only,
+                            "migrated_items": migrated
+                        })
+                    );
+                } else {
+                    let label = if local_only {
+                        "local-only (stays on this Mac)"
+                    } else {
+                        "Git-synced (shared across Macs)"
+                    };
+                    println!(
+                        "{} Profile '{}' is now {} ({} item(s) migrated)",
+                        "ok".green().bold(),
+                        profile,
+                        label,
+                        migrated
+                    );
+                }
+            }
         },
+
+        Commands::MoveAll {
+            kind,
+            target_profile,
+        } => {
+            let item_kind: ItemKind = kind.parse()?;
+            let moved = move_all_kind_to_profile(&paths, item_kind, &target_profile)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "kind": item_kind.as_str(),
+                        "target_profile": target_profile,
+                        "moved": moved
+                    })
+                );
+            } else {
+                println!(
+                    "{} Moved {} {}(s) to '{}'",
+                    "ok".green().bold(),
+                    moved.len(),
+                    item_kind.as_str(),
+                    target_profile
+                );
+            }
+        }
 
         Commands::Move {
             item,

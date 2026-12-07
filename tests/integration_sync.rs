@@ -3,8 +3,8 @@ use samekit::harnesses;
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::{FileSecretStore, SecretStore};
 use samekit::sync::{
-    build_status, import_from_harnesses, init_samekit, move_item_profile, resolve_conflict,
-    run_sync, InitOptions,
+    build_status, import_from_harnesses, init_samekit, move_all_kind_to_profile, move_item_profile,
+    resolve_conflict, run_sync, set_profile_mode, InitOptions,
 };
 use std::fs;
 use std::path::Path;
@@ -99,7 +99,7 @@ fn cross_harness_import_two_way_sync_oauth_secrets_and_conflicts() {
     .unwrap();
 
     // 1. Import into store: should extract GITHUB_TOKEN into local secrets store.
-    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), false).unwrap();
+    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), None, false).unwrap();
     assert!(imp.imported.contains(&"skill:review".to_string()));
     assert!(imp.imported.contains(&"rule:concise".to_string()));
     assert!(imp.imported.contains(&"mcp:atlassian".to_string()));
@@ -275,7 +275,7 @@ fn work_and_home_macs_sync_shared_items_via_git_without_leaking_work_profile() {
         .unwrap(),
     )
     .unwrap();
-    import_from_harnesses(&work_paths, &work_secrets, Some("shared"), false).unwrap();
+    import_from_harnesses(&work_paths, &work_secrets, Some("shared"), None, false).unwrap();
 
     // Now create a brand-new work-only skill directly in Claude Code.
     fs::create_dir_all(work_home.join(".claude/skills/internal-deploy")).unwrap();
@@ -285,16 +285,18 @@ fn work_and_home_macs_sync_shared_items_via_git_without_leaking_work_profile() {
     )
     .unwrap();
 
-    // Sync on Work Mac: adopts internal-deploy into `work`, syncs to Codex, pushes Git remote.
+    // Sync on Work Mac: adopts internal-deploy into local-only `work`, syncs to Codex, pushes Git remote.
     let work_sync = run_sync(&work_paths, &work_secrets, false, true).unwrap();
     assert!(work_sync.git_pushed);
     assert!(work_home
         .join(".codex/skills/internal-deploy/SKILL.md")
         .is_file());
+    // Work is local-only by default: stored in local-profiles/work and NEVER committed to Git store!
     assert!(work_paths
-        .profile_dir("work")
+        .local_profile_dir("work")
         .join("skills/internal-deploy/SKILL.md")
         .is_file());
+    assert!(!work_paths.profile_dir("work").exists());
 
     // Home Mac: active = [shared, personal], default = shared.
     init_samekit(
@@ -320,9 +322,10 @@ fn work_and_home_macs_sync_shared_items_via_git_without_leaking_work_profile() {
         .join(".cursor/skills/git-review/SKILL.md")
         .is_file());
 
-    // Work-only skill NEVER leaked to Home Mac harnesses!
+    // Work-only skill NEVER leaked to Home Mac harnesses or even to the Git store on Home Mac!
     assert!(!home_home.join(".claude/skills/internal-deploy").exists());
     assert!(!home_home.join(".cursor/skills/internal-deploy").exists());
+    assert!(!home_paths.profile_dir("work").exists());
 
     // Shared API-key MCP flagged missing secret on Home Mac (didn't write broken literal).
     assert_eq!(home_sync1.missing_secrets.len(), 1);
@@ -422,7 +425,7 @@ fn skips_non_skill_wrapper_dirs_and_honors_machine_ignore_list() {
     cfg.ignored_items = vec!["mcp:obsidian".to_string()];
     save_machine_config(&paths.machine_config, &cfg).unwrap();
 
-    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), false).unwrap();
+    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), None, false).unwrap();
     assert!(imp.imported.contains(&"skill:real-skill".to_string()));
     assert!(imp.imported.contains(&"mcp:callbluff".to_string()));
     assert!(!imp.imported.contains(&"skill:synced".to_string()));
@@ -438,4 +441,119 @@ fn skips_non_skill_wrapper_dirs_and_honors_machine_ignore_list() {
     // Ignored MCP remains intact in Claude Code.
     let claude_mcps = harnesses::read_mcps(Harness::Claude, &home).unwrap();
     assert!(claude_mcps.contains_key("obsidian"));
+}
+
+#[test]
+fn import_only_filter_bulk_move_and_opt_in_git_profile_mode() {
+    let tmp = TempDir::new().unwrap();
+    let bare_remote = tmp.path().join("remote.git");
+    let mac1_home = tmp.path().join("personal-mac-1");
+    let mac2_home = tmp.path().join("personal-mac-2");
+
+    fs::create_dir_all(&bare_remote).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "--bare", "-b", "main"])
+        .arg(&bare_remote)
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    setup_all_five_harnesses(&mac1_home);
+    setup_all_five_harnesses(&mac2_home);
+
+    // Seed 2 skills and 2 MCPs on Mac 1.
+    for s in ["skill-a", "skill-b"] {
+        fs::create_dir_all(mac1_home.join(format!(".claude/skills/{s}"))).unwrap();
+        fs::write(
+            mac1_home.join(format!(".claude/skills/{s}/SKILL.md")),
+            format!("# {s}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        mac1_home.join(".claude.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": {
+                "callbluff": { "command": "callbluff", "args": ["mcp"] },
+                "home-notes": { "command": "notes-mcp", "args": [] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let p1 = SameKitPaths::from_home(mac1_home.clone());
+    let p2 = SameKitPaths::from_home(mac2_home.clone());
+    let s1 = FileSecretStore::new(p1.local_secrets_file.clone());
+    let s2 = FileSecretStore::new(p2.local_secrets_file.clone());
+
+    init_samekit(
+        &p1,
+        InitOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            active_profiles: vec!["shared".to_string(), "personal".to_string()],
+            default_profile: "personal".to_string(),
+            harnesses: vec![Harness::Claude, Harness::Cursor],
+            machine_name: Some("home-1".to_string()),
+        },
+    )
+    .unwrap();
+
+    // 1. `--only skills` imports ONLY skills into `shared`.
+    let imp_skills =
+        import_from_harnesses(&p1, &s1, Some("shared"), Some(ItemKind::Skill), false).unwrap();
+    assert_eq!(imp_skills.imported.len(), 2);
+    assert!(imp_skills.imported.iter().all(|i| i.starts_with("skill:")));
+
+    // 2. `--only mcps` imports ONLY MCPs into local-only `personal`.
+    let imp_mcps =
+        import_from_harnesses(&p1, &s1, Some("personal"), Some(ItemKind::Mcp), false).unwrap();
+    assert_eq!(imp_mcps.imported.len(), 2);
+    assert!(imp_mcps.imported.iter().all(|i| i.starts_with("mcp:")));
+    assert!(p1.local_profile_dir("personal").join("mcp.toml").is_file());
+    assert!(!p1.profile_dir("personal").exists());
+
+    // 3. `shared` cannot be switched to local-only.
+    assert!(set_profile_mode(&p1, "shared", true).is_err());
+
+    // 4. Bulk move all skills to `personal`, then back to `shared`.
+    let moved_local = move_all_kind_to_profile(&p1, ItemKind::Skill, "personal").unwrap();
+    assert_eq!(moved_local.len(), 2);
+    assert!(p1
+        .local_profile_dir("personal")
+        .join("skills/skill-a/SKILL.md")
+        .is_file());
+    let moved_back = move_all_kind_to_profile(&p1, ItemKind::Skill, "shared").unwrap();
+    assert_eq!(moved_back.len(), 2);
+    assert!(p1
+        .profile_dir("shared")
+        .join("skills/skill-a/SKILL.md")
+        .is_file());
+
+    // 5. Opt `personal` into Git sync (for users with 2 personal Macs).
+    let migrated = set_profile_mode(&p1, "personal", false).unwrap();
+    assert_eq!(migrated, 2);
+    assert!(p1.profile_dir("personal").join("mcp.toml").is_file());
+    assert!(!p1.local_profile_dir("personal").exists());
+    run_sync(&p1, &s1, false, true).unwrap();
+
+    // Second personal Mac opts `personal` into Git mode and receives both `shared` skills & `personal` MCPs.
+    init_samekit(
+        &p2,
+        InitOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            active_profiles: vec!["shared".to_string(), "personal".to_string()],
+            default_profile: "personal".to_string(),
+            harnesses: vec![Harness::Claude],
+            machine_name: Some("home-2".to_string()),
+        },
+    )
+    .unwrap();
+    set_profile_mode(&p2, "personal", false).unwrap();
+    run_sync(&p2, &s2, false, true).unwrap();
+
+    assert!(mac2_home.join(".claude/skills/skill-a/SKILL.md").is_file());
+    let mac2_mcps = harnesses::read_mcps(Harness::Claude, &mac2_home).unwrap();
+    assert!(mac2_mcps.contains_key("home-notes"));
 }

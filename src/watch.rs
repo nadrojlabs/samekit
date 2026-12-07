@@ -28,6 +28,9 @@ pub fn run_watch(
     if paths.store_dir.exists() {
         watched_dirs.insert(paths.store_dir.clone());
     }
+    if paths.local_profiles_dir.exists() {
+        watched_dirs.insert(paths.local_profiles_dir.clone());
+    }
     for harness in &enabled {
         for p in harnesses::watch_paths(*harness, &paths.home) {
             if p.exists() {

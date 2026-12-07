@@ -161,3 +161,30 @@ struct LibraryItemRow: Identifiable, Hashable {
         }
     }
 }
+
+struct GhAuthInfo: Codable {
+    let ghInstalled: Bool
+    let authenticated: Bool
+    let username: String?
+
+    enum CodingKeys: String, CodingKey {
+        case username
+        case ghInstalled = "gh_installed"
+        case authenticated
+    }
+}
+
+struct ConnectReport: Codable {
+    let remoteUrl: String
+    let createdRepo: Bool
+    let pulled: Bool
+    let pushed: Bool
+    let autoEnabledGitProfiles: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case pulled, pushed
+        case remoteUrl = "remote_url"
+        case createdRepo = "created_repo"
+        case autoEnabledGitProfiles = "auto_enabled_git_profiles"
+    }
+}

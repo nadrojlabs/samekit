@@ -31,15 +31,30 @@ private enum LibraryFilter: String, CaseIterable {
 }
 
 struct PopoverView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var appState: AppState
     @State private var selectedTab: PopoverTab = .overview
     @State private var libraryFilter: LibraryFilter = .all
     @State private var searchText = ""
     @State private var secretDrafts: [String: String] = [:]
 
-    // Onboarding state when SameKit is not yet initialized on this Mac.
+    // Onboarding & Git connect state
     @State private var initRemote = ""
     @State private var initPreset = "personal"
+    @State private var customRemoteURL = ""
+    @State private var showCustomURLInput = false
+
+    private var popoverBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 13.0 / 255.0, green: 17.0 / 255.0, blue: 26.0 / 255.0)
+            : Color.white
+    }
+
+    private var footerBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 9.0 / 255.0, green: 13.0 / 255.0, blue: 22.0 / 255.0)
+            : Color(red: 248.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,6 +70,11 @@ struct PopoverView: View {
 
                 if appState.attentionCount > 0 {
                     attentionSection(status: status)
+                    Divider()
+                }
+
+                if appState.promptConnectGit && (status.gitRemote == nil || status.gitRemote?.isEmpty == true) {
+                    connectGitCard(compactBanner: true)
                     Divider()
                 }
 
@@ -89,8 +109,10 @@ struct PopoverView: View {
 
             Divider()
             footerBar
+                .background(footerBackground)
         }
         .frame(width: 390)
+        .background(popoverBackground.ignoresSafeArea())
         .onAppear {
             Task { await appState.refreshStatus() }
         }
@@ -133,29 +155,43 @@ struct PopoverView: View {
                             .font(.system(size: 11, weight: .semibold))
                     }
                     Text(appState.isSyncing ? "Syncing" : "Sync")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
                 }
-                .padding(.horizontal, 10)
+                .foregroundStyle(syncButtonForeground)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 5)
+                .background(syncButtonBackground, in: RoundedRectangle(cornerRadius: 7))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
+            .buttonStyle(.plain)
+            .opacity(appState.isSyncing || !appState.isInitialized ? 0.55 : 1.0)
             .disabled(appState.isSyncing || !appState.isInitialized)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
     }
 
+    private var syncButtonBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0)
+            : Color(red: 5.0 / 255.0, green: 150.0 / 255.0, blue: 105.0 / 255.0)
+    }
+
+    private var syncButtonForeground: Color {
+        colorScheme == .dark
+            ? Color(red: 2.0 / 255.0, green: 6.0 / 255.0, blue: 23.0 / 255.0)
+            : Color.white
+    }
+
     @ViewBuilder
     private func statusPill(_ status: StatusReport) -> some View {
         let hasIssue = !status.conflicts.isEmpty || !status.missingSecrets.isEmpty
-        let color: Color = hasIssue ? .orange : Color(red: 0.06, green: 0.46, blue: 0.43)
+        let color: Color = hasIssue ? .orange : syncButtonBackground
         Text(status.lastSyncStatus)
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.14), in: Capsule())
+            .background(color.opacity(0.15), in: Capsule())
     }
 
     private func headerSubtitle(_ status: StatusReport) -> String {
@@ -382,6 +418,7 @@ struct PopoverView: View {
 
                 VStack(spacing: 6) {
                     ForEach(status.profiles) { profile in
+                        let accent = profileColor(profile.name)
                         HStack(spacing: 8) {
                             Button {
                                 Task { await appState.toggleProfile(profile.name) }
@@ -391,7 +428,7 @@ struct PopoverView: View {
                                         .font(.system(size: 12))
                                         .foregroundStyle(
                                             profile.active
-                                                ? Color(red: 0.06, green: 0.46, blue: 0.43)
+                                                ? accent
                                                 : Color.secondary.opacity(0.6)
                                         )
                                     Text(profile.name)
@@ -408,12 +445,12 @@ struct PopoverView: View {
 
                             if profile.name == "shared" {
                                 Label("Git", systemImage: "arrow.triangle.branch")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(accent)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
                                     .background(
-                                        Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.12),
+                                        accent.opacity(0.15),
                                         in: Capsule()
                                     )
                                     .help("Shared profile always syncs to Git across your Macs")
@@ -442,18 +479,12 @@ struct PopoverView: View {
                                         profile.localOnly ? "Local" : "Git",
                                         systemImage: profile.localOnly ? "laptopcomputer" : "arrow.triangle.branch"
                                     )
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(
-                                        profile.localOnly
-                                            ? Color.secondary
-                                            : Color(red: 0.06, green: 0.46, blue: 0.43)
-                                    )
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(accent)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
                                     .background(
-                                        profile.localOnly
-                                            ? Color.primary.opacity(0.06)
-                                            : Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.12),
+                                        accent.opacity(0.15),
                                         in: Capsule()
                                     )
                                 }
@@ -541,10 +572,111 @@ struct PopoverView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+            } else if !appState.promptConnectGit {
+                Divider()
+                connectGitCard(compactBanner: false)
             }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+    }
+
+    private func connectGitCard(compactBanner: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.caption)
+                    .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
+                Text("Connect Private Git Sync")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if compactBanner {
+                    Button {
+                        appState.promptConnectGit = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("Sign in to GitHub to auto-create or attach your private `samekit-store` repo, or paste any private Git URL.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let gh = appState.ghAuth, gh.authenticated, let user = gh.username {
+                HStack(spacing: 6) {
+                    Button {
+                        Task { await appState.connectWithGitHub() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if appState.isConnectingGit {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(appState.isConnectingGit ? "Connecting..." : "Connect @\(user)/samekit-store")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
+                    .controlSize(.small)
+                    .disabled(appState.isConnectingGit)
+
+                    Button(showCustomURLInput ? "Hide URL" : "Use URL") {
+                        showCustomURLInput.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else if let gh = appState.ghAuth, gh.ghInstalled {
+                HStack(spacing: 6) {
+                    Button("Sign in to GitHub") {
+                        appState.openGitHubLoginInTerminal()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
+                    .controlSize(.small)
+
+                    Button("Recheck") {
+                        Task { await appState.refreshGhAuth() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Use URL") {
+                        showCustomURLInput.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            if showCustomURLInput || appState.ghAuth?.ghInstalled != true {
+                HStack(spacing: 6) {
+                    TextField("https://github.com/you/samekit-store.git", text: $customRemoteURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+
+                    Button("Connect") {
+                        let url = customRemoteURL
+                        Task { await appState.connectWithCustomURL(url) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
+                    .controlSize(.small)
+                    .disabled(customRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isConnectingGit)
+                }
+            }
+        }
+        .padding(compactBanner ? 12 : 10)
+        .background(
+            Color(red: 0.06, green: 0.46, blue: 0.43).opacity(0.08),
+            in: RoundedRectangle(cornerRadius: compactBanner ? 0 : 8)
+        )
     }
 
     private func librarySection(status: StatusReport) -> some View {
@@ -590,12 +722,14 @@ struct PopoverView: View {
                         Task { await appState.moveAll(kind: plural, to: "shared") }
                     }
                     .buttonStyle(.bordered)
+                    .tint(profileColor("shared"))
                     .controlSize(.mini)
 
                     Button("All to \(localProfile)") {
                         Task { await appState.moveAll(kind: plural, to: localProfile) }
                     }
                     .buttonStyle(.bordered)
+                    .tint(profileColor(localProfile))
                     .controlSize(.mini)
                 }
                 .padding(.horizontal, 8)
@@ -693,21 +827,43 @@ struct PopoverView: View {
         .padding(.bottom, 12)
     }
 
+    private func profileColor(_ profile: String) -> Color {
+        switch profile.lowercased() {
+        case "shared":
+            // Brand green (emerald)
+            return Color(red: 0.12, green: 0.72, blue: 0.48)
+        case "work":
+            // Brand yellow (amber)
+            return Color(red: 0.92, green: 0.68, blue: 0.08)
+        case "personal":
+            // Brand purple (violet)
+            return Color(red: 0.58, green: 0.38, blue: 0.96)
+        default:
+            // Secondary / custom profile (e.g. personal-2): brand teal
+            return Color(red: 0.08, green: 0.72, blue: 0.66)
+        }
+    }
+
+    private func profilePillForeground(_ profile: String) -> Color {
+        profile.lowercased() == "work"
+            ? Color(red: 0.10, green: 0.08, blue: 0.02)
+            : .white
+    }
+
     private func profileTogglePill(
         title: String,
         selected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let fill = profileColor(title)
+        return Button(action: action) {
             Text(title)
                 .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? .white : .secondary)
+                .foregroundStyle(selected ? profilePillForeground(title) : .secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(
-                    selected
-                        ? Color(red: 0.06, green: 0.46, blue: 0.43)
-                        : Color.clear,
+                    selected ? fill : Color.clear,
                     in: Capsule()
                 )
         }

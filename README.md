@@ -1,56 +1,124 @@
 # samekit
 
-**Keep your AI coding skills, rules, and MCP servers in sync across every harness and Mac.**
+**One kit across every AI coding harness and machine.**
 
-Most developers bounce between Claude Code, Cursor, Codex CLI, Antigravity, and Gemini CLI, often across both a work laptop and a home machine. Every tool stores skills, rules, and MCP servers in a different folder and format.
+Most developers bounce between Antigravity, Claude Code, Cursor, Codex CLI, and Gemini CLI, often across a work laptop and one or more personal computers. Every tool stores skills, global rules, and MCP servers in a different folder and format.
 
-`samekit` gives you one two-way synced library across all five harnesses, with **work vs. personal profile layers**, **automatic Keychain secret extraction**, and **private Git repo sync** across machines.
+`samekit` is a single-binary cross-platform Rust sync engine (macOS, Linux, and Windows) with an optional 3.7 MB native SwiftUI macOS menu bar app (`SameKit.app`). It gives you true two-way sync across all five harnesses, strict **local-only work and personal profile isolation by default**, **one-command private GitHub setup (`samekit connect`)**, **automatic Keychain secret extraction**, and **smart 401 OAuth probing**.
 
 ## What It Syncs
 
-| Harness | Skills | Global Rules | MCP Config |
-| :--- | :--- | :--- | :--- |
-| **Antigravity** | `~/.gemini/config/skills/` | `~/.gemini/config/rules/*.md` | `~/.gemini/config/mcp_config.json` |
-| **Claude Code** | `~/.claude/skills/` | `~/.claude/CLAUDE.md` (managed block) | `~/.claude.json` |
-| **Cursor** | `~/.cursor/skills/` | `~/.cursor/rules/*.mdc` (auto frontmatter) | `~/.cursor/mcp.json` |
-| **Codex CLI** | `~/.codex/skills/` | `~/.codex/AGENTS.md` (managed block) | `~/.codex/config.toml` (`[mcp_servers.*]`) |
-| **Gemini CLI** | `~/.gemini/skills/` | `~/.gemini/GEMINI.md` (managed block) | `~/.gemini/settings.json` |
+| Harness | Skills | Global Rules | MCP Config | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Antigravity** | `~/.gemini/config/skills/` | `~/.gemini/config/rules/*.md` | `~/.gemini/config/mcp_config.json` | Native JSON `mcpServers` + per-file rules |
+| **Claude Code** | `~/.claude/skills/` | `~/.claude/CLAUDE.md` (managed block) | `~/.claude.json` | Preserves your notes outside SameKit markers |
+| **Cursor** | `~/.cursor/skills/` | `~/.cursor/rules/*.mdc` (auto frontmatter) | `~/.cursor/mcp.json` | Adds and strips `alwaysApply` YAML frontmatter |
+| **Codex CLI** | `~/.codex/skills/` | `~/.codex/AGENTS.md` (managed block) | `~/.codex/config.toml` (`[mcp_servers.*]`) | Comment-preserving TOML editor |
+| **Gemini CLI** | `~/.gemini/skills/` | `~/.gemini/GEMINI.md` (managed block) | `~/.gemini/settings.json` | Preserves theme and unrelated CLI settings |
 
-All non-SameKit notes, settings, and comments in your harness configs are preserved untouched. Automatic local snapshots are saved to `~/.samekit/backups/` before any harness file is modified.
+No fragile symlinks. All non-SameKit notes, settings, and comments stay untouched, and automatic local snapshots are saved to `~/.samekit/backups/` before any harness file is modified. Only valid skill directories containing a `SKILL.md` manifest are imported.
+
+## Key Features
+
+- **Cross-platform single Rust binary**: Native builds for macOS (Apple Silicon & Intel), Linux (`x86_64` & `arm64`), and Windows (`x86_64`) with zero Node, Python, or Electron runtime dependencies.
+- **Local-only profiles by default**: `work` and `personal` live in `~/.samekit/local-profiles/` and sync across every harness on that computer without ever touching Git. Only `shared` pushes to your private Git repo.
+- **One-command GitHub setup (`samekit connect`)**: Auto-detects GitHub CLI (`gh`) login, creates a private `<user>/samekit-store` repo on your first machine or attaches your existing private repo on a new machine, safely merges unrelated histories without losing local configs, and also accepts any custom private Git URL (`--remote <url>`).
+- **Multi-machine personal sync without leaking to work**: Own two personal computers? Opt `personal` into Git once (`samekit profile mode personal git` or click the `Local` badge in the menu bar). When you run `samekit connect` on a second personal machine, SameKit auto-detects `profiles/personal/` in your repo and enables Git sync for `personal` automatically. Your work machine only activates `shared` + local `work`, so personal items never land on your work laptop and work items never enter Git.
+- **Automatic Keychain secret extraction & portable paths**: API keys and Bearer tokens are extracted into your local secret store (macOS Keychain `dev.samekit.secrets`, or a `chmod 0600` local store on Linux and Windows) and written as `${secret:NAME}` placeholders in Git. Local home paths normalize to `~/` across different OS usernames.
+- **Smart 401 OAuth probing**: Loopback MCP servers (`localhost`, `127.0.0.1`, `::1`) and public HTTP endpoints returning `2xx` sync silently. Only remote OAuth-gated servers returning `401` (such as Atlassian or Linear) raise a sign-in card with a harness-aware **Sign In** or **Open App** action.
+- **Two-way 3-way hash sync & conflict resolution**: Tracks SHA256 baselines per harness in `state.json`. Edit a skill in Cursor, Claude Code, or Antigravity and SameKit propagates it cleanly; divergent edits pause as an explicit conflict so you can pick the winner.
+- **Per-harness toggles, bulk moves, and machine-local ignores**: Enable or pause individual harnesses per machine (`samekit harness set`), bulk-move entire categories (`samekit move-all skills shared`), filter imports (`samekit import --only mcps`), or leave specific items unmanaged (`samekit ignore add`).
 
 ## Quick Start
 
+### 1. Initialize on your first machine
+
 ```bash
-# 1. Initialize with your private Git repo and profiles
-# On your work Mac (new items default to `work` so company skills never leak to `shared`):
-samekit init --remote git@github.com:you/my-samekit.git --profiles shared,work --default-profile work
+# On a work computer (new items default to local-only `work` so company configs never leak):
+samekit init --profiles shared,work --default-profile work
 
-# On your home Mac:
-samekit init --remote git@github.com:you/my-samekit.git --profiles shared,personal --default-profile shared
+# On a personal computer:
+samekit init --profiles shared,personal --default-profile shared
+```
 
-# 2. Preview importing your existing skills, rules, and MCPs
+### 2. Import existing skills, rules, and MCPs
+
+```bash
+# Preview everything installed across your harnesses without writing any files
 samekit import --dry-run
-samekit import --only skills --profile shared
-samekit import --only mcps --profile work
 
-# 3. Run a two-way sync across all installed harnesses and Git
+# Import all items, or filter by category and target profile
+samekit import --only skills --profile shared
+samekit import --only rules --profile shared
+samekit import --only mcps --profile work
+```
+
+### 3. Connect your private Git repo in one command
+
+```bash
+# Auto-detects `gh` login and creates or attaches private `<user>/samekit-store`
+samekit connect
+
+# Or paste any private Git URL (GitHub, GitLab, Gitea, self-hosted SSH/HTTPS)
+samekit connect --remote git@github.com:you/samekit-store.git
+
+# Check GitHub CLI login status only
+samekit connect --check
+```
+
+### 4. Sync across every harness and machine
+
+```bash
 samekit sync --dry-run
 samekit sync
-
-# 4. Check status (profiles, harnesses, conflicts, OAuth reminders, missing secrets)
 samekit status
+```
+
+### 5. Syncing two personal machines (while keeping work isolated)
+
+```bash
+# On Personal Mac #1: opt `personal` into your private Git repo
+samekit profile mode personal git
+samekit sync
+
+# On Personal Mac #2: initialize with `shared,personal` and connect
+samekit init --profiles shared,personal --default-profile shared
+samekit connect
+# SameKit auto-detects `profiles/personal/` in your private repo and enables Git sync for `personal`!
+```
+
+Your work laptop only activates `shared,work`, so it pulls `shared`, keeps `work` strictly local, and never pulls `personal`.
+
+## Directory Layout (`~/.samekit/`)
+
+```text
+~/.samekit/
+├── machine.toml           # Local only: active profiles, harness toggles, ignored items, Git remote
+├── state.json             # Local only: 3-way SHA256 baselines per harness
+├── backups/               # Automatic local snapshots before any harness config write
+├── local-profiles/        # Never pushed to Git (syncs across all harnesses on this machine)
+│   ├── work/              # Company skills, rules, and MCPs stay strictly local
+│   └── personal/          # Local by default; opt into Git in 1 click for multi-machine sync
+└── store/                 # Your private Git repo (synced across connected machines)
+    ├── samekit.toml
+    └── profiles/
+        └── shared/
+            ├── skills/<name>/SKILL.md
+            ├── rules/<name>.md
+            └── mcp.toml   # ${secret:NAME} placeholders + portable ~/ paths
 ```
 
 ## MCP Authentication and Secrets
 
-- **Remote OAuth MCPs** (Atlassian, Linear, Notion, Figma): Syncs the server registration across every harness. When a remote server is added to a new harness (for example, Atlassian synced from Claude Code into Codex), `samekit status` flags it so you can sign in once inside that harness, then dismiss with `samekit ack-oauth codex atlassian`.
-- **Local stdio MCPs:** Syncs `command` and `args`, automatically normalizing `/Users/<name>/...` to `~/...` across machines.
-- **API-key MCPs:** Automatically detects secret-like env vars and auth headers, stores the raw value in your local **macOS Keychain** (`dev.samekit.secrets`), and writes `${secret:NAME}` into Git. On the same machine, every harness receives the key automatically. On a second machine, `samekit status` lists any missing secrets so you can set them locally with `samekit secret set <NAME>`.
+- **Local stdio MCPs**: Syncs `command` and `args`, automatically normalizing `/Users/<name>/...` or `/home/<name>/...` to `~/...` across machines.
+- **API-key MCPs**: Detects secret-like env vars and auth headers, stores raw values in your local **macOS Keychain** (`dev.samekit.secrets`) or `chmod 0600` local store on Linux/Windows, and writes `${secret:NAME}` into Git. Every harness on the same machine gets the key automatically. On a new machine, `samekit status` (and the menu bar app) lets you enter missing secrets once via `samekit secret set <NAME>`.
+- **Remote OAuth MCPs** (Atlassian, Linear, Notion, Figma): Probes HTTP endpoints before alerting. Loopback and `2xx` servers stay silent; `401` endpoints surface a harness-aware sign-in reminder that launches the right CLI login flow (`codex mcp login`, Claude `/mcp`) or opens the GUI app, then dismisses with `samekit ack-oauth <harness> <server>`.
 
-## Commands
+## CLI Reference
 
 ```bash
-samekit init [--remote <url>] [--profiles shared,work] [--default-profile work]
+samekit init [--remote <url>] [--profiles shared,work] [--default-profile work] [--harnesses ...]
+samekit connect [--remote <url>] [--repo-name samekit-store] [--check]
 samekit import [--profile <name>] [--only skills|rules|mcps] [--dry-run] [--json]
 samekit sync [--dry-run] [--no-git] [--json]
 samekit status [--json]
@@ -67,7 +135,7 @@ samekit ack-oauth <harness> <server>
 
 ## macOS Menu Bar App (`SameKit.app`)
 
-A lightweight native SwiftUI `MenuBarExtra` app (no Dock icon, Google Drive style) lives in `macos/`. It embeds the release `samekit` binary inside `SameKit.app/Contents/Resources/samekit` and runs `samekit watch --json` in the background.
+A lightweight 3.7 MB native SwiftUI `MenuBarExtra` app (no Dock icon, Google Drive style) lives in `macos/`. It embeds the release `samekit` binary inside `SameKit.app/Contents/Resources/samekit`, supervises `samekit watch --json` in the background, and supports Launch at Login (`SMAppService`).
 
 Build and launch locally:
 
@@ -77,11 +145,11 @@ open dist/SameKit.app
 ```
 
 Features in the menu bar popover:
-- Live sync status, one-click **Sync**, and background **Auto-sync** toggle
-- Active profile toggles (`shared`, `work`, `personal`) and `New items default to` guard
-- Connected status and counts for Antigravity, Claude Code, Cursor, Codex CLI, and Gemini CLI
-- Searchable **Library** tab to promote items between profiles (`work` <-> `shared`) or ignore machine-local items
-- Inline **Needs attention** cards for conflict resolution, missing Keychain secrets, and OAuth sign-in reminders
+- **Live sync status**, one-click **Sync**, background **Auto-sync**, and **Launch at Login**
+- **Connect Private Git Sync card**: auto-detects GitHub CLI login, offers 1-click **Connect `@user/samekit-store`**, **Sign in to GitHub** (`gh auth login`), or custom Git URL paste, and automatically prompts if you click `shared` before connecting Git
+- **Overview tab**: active profile checkboxes, clickable `Local` / `Git` storage badges per profile, `New items default to` safety guard, and per-harness checkboxes with live item counts
+- **Library tab**: pinned `All | Skills | Rules | MCPs` filters, bulk `All to shared / All to <local>` buttons, live search, one-click inline `shared | <local>` row toggles, and machine-local ignore/restore
+- **Needs attention cards**: conflict winner picker, inline Keychain `SecureField` entry for missing secrets, and harness-aware **Sign In** / **Open App** buttons with one-click dismiss
 
 ## License
 

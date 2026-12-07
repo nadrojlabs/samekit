@@ -372,6 +372,22 @@ pub struct ImportReport {
     pub extracted_secrets: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GhAuthInfo {
+    pub gh_installed: bool,
+    pub authenticated: bool,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConnectReport {
+    pub remote_url: String,
+    pub created_repo: bool,
+    pub pulled: bool,
+    pub pushed: bool,
+    pub auto_enabled_git_profiles: Vec<String>,
+}
+
 pub fn normalize_newlines(input: &str) -> String {
     input.replace("\r\n", "\n").replace('\r', "\n")
 }

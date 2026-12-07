@@ -3,8 +3,9 @@ use samekit::harnesses;
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::{FileSecretStore, SecretStore};
 use samekit::sync::{
-    build_status, import_from_harnesses, init_samekit, move_all_kind_to_profile, move_item_profile,
-    resolve_conflict, run_sync, set_profile_mode, InitOptions,
+    build_status, connect_git_remote, import_from_harnesses, init_samekit,
+    move_all_kind_to_profile, move_item_profile, resolve_conflict, run_sync, set_profile_mode,
+    ConnectOptions, InitOptions,
 };
 use std::fs;
 use std::path::Path;
@@ -556,4 +557,141 @@ fn import_only_filter_bulk_move_and_opt_in_git_profile_mode() {
     assert!(mac2_home.join(".claude/skills/skill-a/SKILL.md").is_file());
     let mac2_mcps = harnesses::read_mcps(Harness::Claude, &mac2_home).unwrap();
     assert!(mac2_mcps.contains_key("home-notes"));
+}
+
+#[test]
+fn connect_joins_unrelated_local_store_auto_enables_personal_git_and_isolates_work_mac() {
+    let tmp = TempDir::new().unwrap();
+    let bare_remote = tmp.path().join("remote.git");
+    let home1 = tmp.path().join("personal-1");
+    let home2 = tmp.path().join("personal-2");
+    let work = tmp.path().join("work-mac");
+
+    fs::create_dir_all(&bare_remote).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "--bare", "-b", "main"])
+        .arg(&bare_remote)
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    setup_all_five_harnesses(&home1);
+    setup_all_five_harnesses(&home2);
+    setup_all_five_harnesses(&work);
+
+    // Personal Mac 1 starts offline (no remote), imports shared + personal, opts personal into Git, then connects.
+    fs::create_dir_all(home1.join(".claude/skills/shared-skill")).unwrap();
+    fs::write(
+        home1.join(".claude/skills/shared-skill/SKILL.md"),
+        "# Shared\n",
+    )
+    .unwrap();
+    fs::write(
+        home1.join(".claude.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": {
+                "obsidian": { "command": "obsidian-mcp", "args": [] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let p1 = SameKitPaths::from_home(home1.clone());
+    let s1 = FileSecretStore::new(p1.local_secrets_file.clone());
+    init_samekit(
+        &p1,
+        InitOptions {
+            remote: None,
+            active_profiles: vec!["shared".to_string(), "personal".to_string()],
+            default_profile: "shared".to_string(),
+            harnesses: vec![Harness::Claude],
+            machine_name: Some("personal-1".to_string()),
+        },
+    )
+    .unwrap();
+    import_from_harnesses(&p1, &s1, Some("shared"), Some(ItemKind::Skill), false).unwrap();
+    import_from_harnesses(&p1, &s1, Some("personal"), Some(ItemKind::Mcp), false).unwrap();
+    set_profile_mode(&p1, "personal", false).unwrap();
+
+    let c1 = connect_git_remote(
+        &p1,
+        &s1,
+        ConnectOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            repo_name: "samekit-store".to_string(),
+        },
+    )
+    .unwrap();
+    assert!(c1.pushed);
+
+    // Personal Mac 2 starts offline with its OWN local shared skill, then connects to the existing remote.
+    fs::create_dir_all(home2.join(".claude/skills/mac2-skill")).unwrap();
+    fs::write(
+        home2.join(".claude/skills/mac2-skill/SKILL.md"),
+        "# Mac 2\n",
+    )
+    .unwrap();
+    let p2 = SameKitPaths::from_home(home2.clone());
+    let s2 = FileSecretStore::new(p2.local_secrets_file.clone());
+    init_samekit(
+        &p2,
+        InitOptions {
+            remote: None,
+            active_profiles: vec!["shared".to_string(), "personal".to_string()],
+            default_profile: "shared".to_string(),
+            harnesses: vec![Harness::Claude],
+            machine_name: Some("personal-2".to_string()),
+        },
+    )
+    .unwrap();
+    import_from_harnesses(&p2, &s2, Some("shared"), Some(ItemKind::Skill), false).unwrap();
+
+    let c2 = connect_git_remote(
+        &p2,
+        &s2,
+        ConnectOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            repo_name: "samekit-store".to_string(),
+        },
+    )
+    .unwrap();
+    assert!(c2.pulled);
+    assert_eq!(c2.auto_enabled_git_profiles, vec!["personal"]);
+    // Personal Mac 2 receives BOTH shared-skill AND personal obsidian MCP, AND keeps mac2-skill!
+    assert!(home2.join(".claude/skills/shared-skill/SKILL.md").is_file());
+    assert!(home2.join(".claude/skills/mac2-skill/SKILL.md").is_file());
+    let mac2_mcps = harnesses::read_mcps(Harness::Claude, &home2).unwrap();
+    assert!(mac2_mcps.contains_key("obsidian"));
+
+    // Work Mac connects to the exact same remote with active=[shared, work]:
+    // MUST pull shared skills, MUST NOT auto-enable personal or install obsidian!
+    let pw = SameKitPaths::from_home(work.clone());
+    let sw = FileSecretStore::new(pw.local_secrets_file.clone());
+    init_samekit(
+        &pw,
+        InitOptions {
+            remote: None,
+            active_profiles: vec!["shared".to_string(), "work".to_string()],
+            default_profile: "work".to_string(),
+            harnesses: vec![Harness::Claude],
+            machine_name: Some("work-mac".to_string()),
+        },
+    )
+    .unwrap();
+    let cw = connect_git_remote(
+        &pw,
+        &sw,
+        ConnectOptions {
+            remote: Some(bare_remote.to_string_lossy().to_string()),
+            repo_name: "samekit-store".to_string(),
+        },
+    )
+    .unwrap();
+    assert!(cw.auto_enabled_git_profiles.is_empty());
+    assert!(work.join(".claude/skills/shared-skill/SKILL.md").is_file());
+    assert!(work.join(".claude/skills/mac2-skill/SKILL.md").is_file());
+    let work_mcps = harnesses::read_mcps(Harness::Claude, &work).unwrap();
+    assert!(!work_mcps.contains_key("obsidian"));
 }

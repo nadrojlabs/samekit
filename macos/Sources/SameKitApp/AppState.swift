@@ -5,7 +5,10 @@ import ServiceManagement
 @MainActor
 final class AppState: ObservableObject {
     @Published var status: StatusReport?
+    @Published var ghAuth: GhAuthInfo?
     @Published var isSyncing = false
+    @Published var isConnectingGit = false
+    @Published var promptConnectGit = false
     @Published var isInitialized = true
     @Published var errorMessage: String?
     @Published var lastActionNote: String?
@@ -99,6 +102,11 @@ final class AppState: ObservableObject {
             self.status = report
             self.isInitialized = true
             self.errorMessage = nil
+            if report.gitRemote == nil || report.gitRemote?.isEmpty == true {
+                await refreshGhAuth()
+            } else {
+                self.promptConnectGit = false
+            }
         } catch {
             let msg = error.localizedDescription
             if msg.contains("not initialized") {
@@ -109,6 +117,64 @@ final class AppState: ObservableObject {
                 self.errorMessage = msg
             }
         }
+    }
+
+    func refreshGhAuth() async {
+        do {
+            let auth: GhAuthInfo = try await bridge.runJSON(["connect", "--check"])
+            self.ghAuth = auth
+        } catch {
+            self.ghAuth = nil
+        }
+    }
+
+    func connectWithGitHub() async {
+        guard !isConnectingGit else { return }
+        isConnectingGit = true
+        defer { isConnectingGit = false }
+        do {
+            let report: ConnectReport = try await bridge.runJSON(["connect"])
+            self.errorMessage = nil
+            self.promptConnectGit = false
+            if !report.autoEnabledGitProfiles.isEmpty {
+                let extra = report.autoEnabledGitProfiles.joined(separator: ", ")
+                self.lastActionNote = "Connected! Synced shared + \(extra) via Git"
+            } else if report.createdRepo {
+                self.lastActionNote = "Created private repo and synced shared"
+            } else {
+                self.lastActionNote = "Connected to existing private repo"
+            }
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func connectWithCustomURL(_ remoteURL: String) async {
+        let trimmed = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isConnectingGit else { return }
+        isConnectingGit = true
+        defer { isConnectingGit = false }
+        do {
+            let report: ConnectReport = try await bridge.runJSON(["connect", "--remote", trimmed])
+            self.errorMessage = nil
+            self.promptConnectGit = false
+            if !report.autoEnabledGitProfiles.isEmpty {
+                let extra = report.autoEnabledGitProfiles.joined(separator: ", ")
+                self.lastActionNote = "Connected! Auto-enabled Git for \(extra)"
+            } else {
+                self.lastActionNote = "Connected to private Git repo"
+            }
+            await refreshStatus()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func openGitHubLoginInTerminal() {
+        NSApp.keyWindow?.orderOut(nil)
+        openTerminalCommand("gh auth login")
+        self.lastActionNote = "Opened Terminal for `gh auth login`"
     }
 
     func initializeDefaultSetup(remote: String, profiles: String, defaultProfile: String) async {
@@ -224,7 +290,13 @@ final class AppState: ObservableObject {
     func moveItem(_ itemKey: String, to targetProfile: String) async {
         do {
             _ = try await bridge.runRaw(["move", itemKey, targetProfile])
-            self.lastActionNote = "Moved \(itemKey) to \(targetProfile) (click Sync to push)"
+            let hasRemote = !(status?.gitRemote ?? "").isEmpty
+            if targetProfile == "shared" && !hasRemote {
+                self.promptConnectGit = true
+                self.lastActionNote = "Moved to shared. Connect Git below to sync across Macs."
+            } else {
+                self.lastActionNote = "Moved \(itemKey) to \(targetProfile) (click Sync to push)"
+            }
             await refreshStatus()
         } catch {
             self.errorMessage = error.localizedDescription
@@ -234,7 +306,13 @@ final class AppState: ObservableObject {
     func moveAll(kind: String, to targetProfile: String) async {
         do {
             _ = try await bridge.runRaw(["move-all", kind, targetProfile])
-            self.lastActionNote = "Moved all \(kind) to \(targetProfile) (click Sync to push)"
+            let hasRemote = !(status?.gitRemote ?? "").isEmpty
+            if targetProfile == "shared" && !hasRemote {
+                self.promptConnectGit = true
+                self.lastActionNote = "Moved all \(kind) to shared. Connect Git below to sync."
+            } else {
+                self.lastActionNote = "Moved all \(kind) to \(targetProfile) (click Sync to push)"
+            }
             await refreshStatus()
         } catch {
             self.errorMessage = error.localizedDescription

@@ -2,11 +2,11 @@ use crate::config::{
     load_machine_config, load_store_config, save_machine_config, save_store_config, MachineConfig,
     SameKitPaths, StoreConfig,
 };
-use crate::git::{GitTransport, SyncTransport};
+use crate::git::{ensure_private_github_store_repo, GitTransport, SyncTransport};
 use crate::harnesses;
 use crate::model::{
-    now_epoch, ConflictRecord, ConflictSide, Harness, HarnessStatus, ImportReport, ItemKey,
-    ItemKind, McpTransport, StatusReport, SyncAction, SyncItem, SyncReport,
+    now_epoch, ConflictRecord, ConflictSide, ConnectReport, Harness, HarnessStatus, ImportReport,
+    ItemKey, ItemKind, McpTransport, StatusReport, SyncAction, SyncItem, SyncReport,
 };
 use crate::secrets::{resolve_mcp_for_harness, sanitize_mcp_for_store, SecretStore};
 use crate::state::{load_state, save_state, ItemBaseline, SyncState};
@@ -971,6 +971,79 @@ pub fn set_profile_mode(paths: &SameKitPaths, profile: &str, local_only: bool) -
     }
 
     Ok(migrated)
+}
+
+pub struct ConnectOptions {
+    pub remote: Option<String>,
+    pub repo_name: String,
+}
+
+/// Connect this machine's `~/.samekit/store` to a private Git remote:
+/// - Uses `--remote <url>` if provided, or auto-finds/creates `<gh-user>/<repo_name>` via GitHub CLI (`gh`)
+/// - Safely merges unrelated local + remote histories without clobbering existing items
+/// - Auto-enables Git mode for any active non-shared profile (e.g. `personal`) already populated in the remote repo
+/// - Runs an immediate sync so remote items land in harnesses and local `shared` items push cleanly
+pub fn connect_git_remote(
+    paths: &SameKitPaths,
+    secrets: &dyn SecretStore,
+    opts: ConnectOptions,
+) -> Result<ConnectReport> {
+    let mut machine = load_machine_config(&paths.machine_config)?;
+
+    let (remote_url, created_repo) = match opts.remote {
+        Some(url) => {
+            let trimmed = url.trim().to_string();
+            if trimmed.is_empty() {
+                anyhow::bail!("Git remote URL cannot be empty.");
+            }
+            (trimmed, false)
+        }
+        None => ensure_private_github_store_repo(&opts.repo_name)?,
+    };
+
+    let pulled = GitTransport::attach_and_pull_remote(&paths.store_dir, &remote_url)?;
+    machine.git_remote = Some(remote_url.clone());
+
+    // Auto-enable Git mode for any active non-shared profile (e.g. `personal`) that already has items in Git.
+    let mut auto_enabled_git_profiles = Vec::new();
+    let active_candidates: Vec<String> = machine
+        .active_profiles
+        .iter()
+        .filter(|p| p.as_str() != "shared" && machine.is_local_only(p))
+        .cloned()
+        .collect();
+
+    for prof in active_candidates {
+        let git_dir = paths.profile_dir(&prof);
+        let git_items = store::load_profile_items_from_dir(&git_dir)?;
+        if !git_items.is_empty() {
+            // Merge any pre-existing local items into the Git profile dir before switching mode.
+            let local_dir = paths.local_profile_dir(&prof);
+            let local_items = store::load_profile_items_from_dir(&local_dir)?;
+            for (key, item) in &local_items {
+                if !git_items.contains_key(key) {
+                    store::write_item_to_dir(&git_dir, item)?;
+                }
+            }
+            if local_dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&local_dir);
+            }
+            machine.local_only_profiles.retain(|p| p != &prof);
+            auto_enabled_git_profiles.push(prof);
+        }
+    }
+
+    save_machine_config(&paths.machine_config, &machine)?;
+
+    let sync_report = run_sync(paths, secrets, false, true)?;
+
+    Ok(ConnectReport {
+        remote_url,
+        created_repo,
+        pulled: pulled || sync_report.git_pulled,
+        pushed: sync_report.git_pushed,
+        auto_enabled_git_profiles,
+    })
 }
 
 pub fn build_status(paths: &SameKitPaths, secrets: &dyn SecretStore) -> Result<StatusReport> {

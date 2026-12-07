@@ -4,13 +4,15 @@ use owo_colors::OwoColorize;
 use samekit::config::{
     load_machine_config, load_store_config, save_machine_config, save_store_config, SameKitPaths,
 };
+use samekit::git::detect_gh_auth;
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::default_secret_store;
 use samekit::state::{load_state, save_state};
 use samekit::store;
 use samekit::sync::{
-    build_status, import_from_harnesses, init_samekit, move_all_kind_to_profile, move_item_profile,
-    resolve_conflict, run_sync, set_profile_mode, InitOptions,
+    build_status, connect_git_remote, import_from_harnesses, init_samekit,
+    move_all_kind_to_profile, move_item_profile, resolve_conflict, run_sync, set_profile_mode,
+    ConnectOptions, InitOptions,
 };
 use samekit::watch::run_watch;
 use std::path::PathBuf;
@@ -146,6 +148,19 @@ enum Commands {
     Harness {
         #[command(subcommand)]
         action: HarnessCommands,
+    },
+
+    /// Connect to a private Git repo (auto-detects GitHub CLI `gh` or accepts `--remote <url>`)
+    Connect {
+        /// Private Git repository URL (if omitted, uses `gh` to find or create `<user>/samekit-store`)
+        #[arg(long)]
+        remote: Option<String>,
+        /// Repository name to find or create under your GitHub account when `--remote` is omitted
+        #[arg(long, default_value = "samekit-store")]
+        repo_name: String,
+        /// Only check whether GitHub CLI (`gh`) is installed and signed in
+        #[arg(long)]
+        check: bool,
     },
 }
 
@@ -778,6 +793,51 @@ fn main() -> Result<()> {
                 }
             }
         },
+
+        Commands::Connect {
+            remote,
+            repo_name,
+            check,
+        } => {
+            if check {
+                let auth = detect_gh_auth();
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&auth)?);
+                } else if auth.authenticated {
+                    println!(
+                        "{} GitHub CLI signed in as @{}",
+                        "ok".green().bold(),
+                        auth.username.unwrap_or_default()
+                    );
+                } else if auth.gh_installed {
+                    println!("GitHub CLI installed, not signed in. Run `gh auth login`.");
+                } else {
+                    println!("GitHub CLI (`gh`) not installed. Pass `--remote <url>` to connect.");
+                }
+            } else {
+                let report = connect_git_remote(
+                    &paths,
+                    secrets.as_ref(),
+                    ConnectOptions { remote, repo_name },
+                )?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    let verb = if report.created_repo {
+                        "Created private repo and connected"
+                    } else {
+                        "Connected"
+                    };
+                    println!("{} {} {}", "ok".green().bold(), verb, report.remote_url);
+                    if !report.auto_enabled_git_profiles.is_empty() {
+                        println!(
+                            "  Auto-enabled Git sync for existing remote profile(s): {}",
+                            report.auto_enabled_git_profiles.join(", ")
+                        );
+                    }
+                }
+            }
+        }
     }
 
     Ok(())

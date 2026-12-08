@@ -1,6 +1,10 @@
 # samekit
 
-**One kit across every AI coding harness and machine.**
+**One kit across every AI coding harness and machine.** · [samekit.dev](https://samekit.dev)
+
+<p align="center">
+  <img src="https://github.com/nadrojlabs/samekit/releases/download/v0.1.4/samekit-demo.gif" alt="SameKit syncing AI coding skills, rules, and MCP servers across harnesses and machines" width="900" />
+</p>
 
 Most developers bounce between Antigravity, Claude Code, Cursor, Codex CLI, and Gemini CLI, often across a work laptop and one or more personal computers. Every tool stores skills, global rules, and MCP servers in a different folder and format.
 

@@ -1,6 +1,13 @@
 # samekit
 
-**One kit across every AI coding harness and machine.** · [samekit.dev](https://samekit.dev)
+[![Release](https://img.shields.io/github/v/release/nadrojlabs/samekit?color=10B981&label=release)](https://github.com/nadrojlabs/samekit/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-slate)](https://samekit.dev)
+[![Website](https://img.shields.io/badge/site-samekit.dev-0EA5E9)](https://samekit.dev)
+
+**One kit across every AI coding harness and machine.**
+
+> **Site & guides:** **[samekit.dev](https://samekit.dev)** · [5-Harness Config Paths](https://samekit.dev/guides/ai-harness-config-paths) · [vs. Symlinks & Dotfiles](https://samekit.dev/compare/samekit-vs-symlinks)
 
 <p align="center">
   <img src="https://github.com/nadrojlabs/samekit/releases/download/v0.1.4/samekit-demo.gif" alt="SameKit syncing AI coding skills, rules, and MCP servers across harnesses and machines" width="900" />
@@ -168,6 +175,10 @@ Features in the menu bar popover:
 - **Overview tab**: active profile checkboxes, clickable `Local` / `Git` storage badges per profile, `New items default to` safety guard, and per-harness checkboxes with live item counts
 - **Library tab**: pinned `All | Skills | Rules | MCPs` filters, bulk `All to shared / All to <local>` buttons, live search, one-click inline `shared | <local>` row toggles, and machine-local ignore/restore
 - **Needs attention cards**: conflict winner picker, inline Keychain `SecureField` entry for missing secrets, and harness-aware **Sign In** / **Open App** buttons with one-click dismiss
+
+## Contributing
+
+Contributions, new harness adapters, and bug reports are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

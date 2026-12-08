@@ -1,0 +1,11 @@
+name: Feature / New Harness Request
+description: Request a new AI coding harness adapter or sync feature
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What harness or workflow would you like SameKit to support?
+      placeholder: "Include exact config file paths and formats (skills, rules, MCP) if requesting a new harness."
+    validations:
+      required: true

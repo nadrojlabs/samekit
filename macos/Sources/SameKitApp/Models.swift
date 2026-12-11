@@ -29,7 +29,7 @@ struct OauthReminder: Codable, Identifiable, Hashable {
         switch harness {
         case "antigravity": return "Antigravity"
         case "claude": return "Claude Code"
-        case "cursor": return "Cursor"
+        case "cursor": return "Grok Build"
         case "codex": return "Codex CLI"
         case "gemini": return "Gemini CLI"
         default: return harness.capitalized

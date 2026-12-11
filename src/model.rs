@@ -9,6 +9,8 @@ use std::str::FromStr;
 pub enum Harness {
     Antigravity,
     Claude,
+    /// Grok Build (formerly Cursor). It still keeps its config under `~/.cursor/`, and the
+    /// serialized id stays `cursor` so existing `machine.toml` / `state.json` files keep working.
     Cursor,
     Codex,
     Gemini,
@@ -37,7 +39,7 @@ impl Harness {
         match self {
             Harness::Antigravity => "Antigravity",
             Harness::Claude => "Claude Code",
-            Harness::Cursor => "Cursor",
+            Harness::Cursor => "Grok Build",
             Harness::Codex => "Codex CLI",
             Harness::Gemini => "Gemini CLI",
         }
@@ -57,11 +59,11 @@ impl FromStr for Harness {
         match s.trim().to_ascii_lowercase().as_str() {
             "antigravity" => Ok(Harness::Antigravity),
             "claude" | "claude-code" => Ok(Harness::Claude),
-            "cursor" => Ok(Harness::Cursor),
+            "cursor" | "grok" | "grok-build" | "grokbuild" => Ok(Harness::Cursor),
             "codex" | "codex-cli" => Ok(Harness::Codex),
             "gemini" | "gemini-cli" => Ok(Harness::Gemini),
             other => anyhow::bail!(
-                "Unknown harness '{other}'. Expected one of: antigravity, claude, cursor, codex, gemini"
+                "Unknown harness '{other}'. Expected one of: antigravity, claude, grok (or cursor), codex, gemini"
             ),
         }
     }
@@ -583,5 +585,23 @@ mod tests {
 
         let method_not_allowed = "HTTP/1.1 405 Method Not Allowed\r\n\r\n";
         assert_eq!(classify_oauth_probe_response(method_not_allowed), None);
+    }
+
+    #[test]
+    fn grok_build_aliases_map_to_legacy_cursor_id() {
+        for alias in ["cursor", "grok", "grok-build", "GrokBuild", " Grok "] {
+            assert_eq!(
+                alias.parse::<Harness>().unwrap(),
+                Harness::Cursor,
+                "alias {alias}"
+            );
+        }
+        // The stored id must stay `cursor` so existing machine.toml / state.json keep working.
+        assert_eq!(Harness::Cursor.id(), "cursor");
+        assert_eq!(
+            serde_json::to_string(&Harness::Cursor).unwrap(),
+            "\"cursor\""
+        );
+        assert_eq!(Harness::Cursor.display_name(), "Grok Build");
     }
 }

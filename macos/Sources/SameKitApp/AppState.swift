@@ -416,12 +416,13 @@ final class AppState: ObservableObject {
             openTerminalCommand("echo 'Run \(cmd) in Gemini CLI to sign in (copied to clipboard)' && gemini")
             self.lastActionNote = "Opened Gemini CLI (\(cmd) copied)"
         case "cursor":
+            // Grok Build (formerly Cursor) still registers the cursor:// URL scheme.
             if let deepLink = URL(string: "cursor://settings/mcp"), NSWorkspace.shared.open(deepLink) {
-                self.lastActionNote = "Opened Cursor MCP settings"
-            } else if openInstalledApp(names: ["Cursor"]) {
-                self.lastActionNote = "Opened Cursor. Open Settings > MCP to sign in."
+                self.lastActionNote = "Opened Grok Build MCP settings"
+            } else if openInstalledApp(names: ["Grok Build", "Cursor"]) {
+                self.lastActionNote = "Opened Grok Build. Open Settings > MCP to sign in."
             } else {
-                self.errorMessage = "Could not find Cursor.app in /Applications."
+                self.errorMessage = "Could not find Grok Build.app (formerly Cursor) in /Applications."
             }
         case "antigravity":
             if openInstalledApp(names: ["Antigravity", "Antigravity IDE", "Google Antigravity"]) {

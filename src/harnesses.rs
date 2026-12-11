@@ -22,6 +22,7 @@ pub fn is_detected(harness: Harness, home: &Path) -> bool {
             home.join(".gemini/config").is_dir() || home.join(".gemini/antigravity").is_dir()
         }
         Harness::Claude => home.join(".claude").is_dir() || home.join(".claude.json").is_file(),
+        // Grok Build (formerly Cursor) still uses ~/.cursor/.
         Harness::Cursor => home.join(".cursor").is_dir(),
         Harness::Codex => home.join(".codex").is_dir(),
         Harness::Gemini => home.join(".gemini/settings.json").is_file(),

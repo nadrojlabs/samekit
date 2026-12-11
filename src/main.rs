@@ -120,7 +120,7 @@ enum Commands {
     Resolve {
         /// Item key formatted as <skill|rule|mcp>:<name>
         item: String,
-        /// Winner: store, antigravity, claude, cursor, codex, or gemini
+        /// Winner: store, antigravity, claude, grok (or cursor), codex, or gemini
         #[arg(long)]
         pick: String,
     },
@@ -133,7 +133,7 @@ enum Commands {
 
     /// Dismiss an OAuth sign-in reminder after authenticating an MCP inside a harness
     AckOauth {
-        /// Harness id (antigravity, claude, cursor, codex, gemini)
+        /// Harness id (antigravity, claude, grok (or cursor), codex, gemini)
         harness: String,
         /// MCP server name
         server: String,

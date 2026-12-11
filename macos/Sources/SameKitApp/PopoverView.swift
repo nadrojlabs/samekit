@@ -410,7 +410,7 @@ struct PopoverView: View {
         case "gemini":
             return "Opens Gemini CLI and copies `/mcp auth`"
         case "cursor":
-            return "Open Settings > MCP in Cursor to connect"
+            return "Open Settings > MCP in Grok Build to connect"
         case "antigravity":
             return "Open MCP Servers in Antigravity to sign in"
         default:

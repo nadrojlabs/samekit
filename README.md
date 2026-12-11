@@ -13,7 +13,7 @@
   <img src="https://github.com/nadrojlabs/samekit/releases/download/v0.1.4/samekit-demo.gif" alt="SameKit syncing AI coding skills, rules, and MCP servers across harnesses and machines" width="900" />
 </p>
 
-Most developers bounce between Antigravity, Claude Code, Cursor, Codex CLI, and Gemini CLI, often across a work laptop and one or more personal computers. Every tool stores skills, global rules, and MCP servers in a different folder and format.
+Most developers bounce between Antigravity, Claude Code, Grok Build (formerly Cursor), Codex CLI, and Gemini CLI, often across a work laptop and one or more personal computers. Every tool stores skills, global rules, and MCP servers in a different folder and format.
 
 `samekit` is a single-binary cross-platform Rust sync engine (macOS, Linux, and Windows) with an optional 3.7 MB native SwiftUI macOS menu bar app (`SameKit.app`). It gives you true two-way sync across all five harnesses, strict **local-only work and personal profile isolation by default**, **one-command private GitHub setup (`samekit connect`)**, **automatic Keychain secret extraction**, and **smart 401 OAuth probing**.
 
@@ -23,7 +23,7 @@ Most developers bounce between Antigravity, Claude Code, Cursor, Codex CLI, and 
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity** | `~/.gemini/config/skills/` | `~/.gemini/config/rules/*.md` | `~/.gemini/config/mcp_config.json` | Native JSON `mcpServers` + per-file rules |
 | **Claude Code** | `~/.claude/skills/` | `~/.claude/CLAUDE.md` (managed block) | `~/.claude.json` | Preserves your notes outside SameKit markers |
-| **Cursor** | `~/.cursor/skills/` | `~/.cursor/rules/*.mdc` (auto frontmatter) | `~/.cursor/mcp.json` | Adds and strips `alwaysApply` YAML frontmatter |
+| **Grok Build** (formerly Cursor) | `~/.cursor/skills/` | `~/.cursor/rules/*.mdc` (auto frontmatter) | `~/.cursor/mcp.json` | Adds and strips `alwaysApply` YAML frontmatter. Grok Build still uses the `~/.cursor/` folder |
 | **Codex CLI** | `~/.codex/skills/` | `~/.codex/AGENTS.md` (managed block) | `~/.codex/config.toml` (`[mcp_servers.*]`) | Comment-preserving TOML editor |
 | **Gemini CLI** | `~/.gemini/skills/` | `~/.gemini/GEMINI.md` (managed block) | `~/.gemini/settings.json` | Preserves theme and unrelated CLI settings |
 
@@ -37,7 +37,7 @@ No fragile symlinks. All non-SameKit notes, settings, and comments stay untouche
 - **Multi-machine personal sync without leaking to work**: Own two personal computers? Opt `personal` into Git once (`samekit profile mode personal git` or click the `Local` badge in the menu bar). When you run `samekit connect` on a second personal machine, SameKit auto-detects `profiles/personal/` in your repo and enables Git sync for `personal` automatically. Your work machine only activates `shared` + local `work`, so personal items never land on your work laptop and work items never enter Git.
 - **Automatic Keychain secret extraction & portable paths**: API keys and Bearer tokens are extracted into your local secret store (macOS Keychain `dev.samekit.secrets`, or a `chmod 0600` local store on Linux and Windows) and written as `${secret:NAME}` placeholders in Git. Local home paths normalize to `~/` across different OS usernames.
 - **Smart 401 OAuth probing**: Loopback MCP servers (`localhost`, `127.0.0.1`, `::1`) and public HTTP endpoints returning `2xx` sync silently. Only remote OAuth-gated servers returning `401` (such as Atlassian or Linear) raise a sign-in card with a harness-aware **Sign In** or **Open App** action.
-- **Two-way 3-way hash sync & conflict resolution**: Tracks SHA256 baselines per harness in `state.json`. Edit a skill in Cursor, Claude Code, or Antigravity and SameKit propagates it cleanly; divergent edits pause as an explicit conflict so you can pick the winner.
+- **Two-way 3-way hash sync & conflict resolution**: Tracks SHA256 baselines per harness in `state.json`. Edit a skill in Grok Build, Claude Code, or Antigravity and SameKit propagates it cleanly; divergent edits pause as an explicit conflict so you can pick the winner.
 - **Per-harness toggles, bulk moves, and machine-local ignores**: Enable or pause individual harnesses per machine (`samekit harness set`), bulk-move entire categories (`samekit move-all skills shared`), filter imports (`samekit import --only mcps`), or leave specific items unmanaged (`samekit ignore add`).
 
 ## Install (1 command, automatic setup)
@@ -151,7 +151,7 @@ samekit watch [--interval-secs 60] [--no-git] [--json]
 samekit profile list | set <profiles...> | default <profile> | mode <profile> <local|git>
 samekit move <skill|rule|mcp>:<name> <target-profile>
 samekit move-all <skills|rules|mcps> <target-profile>
-samekit resolve <skill|rule|mcp>:<name> --pick <store|antigravity|claude|cursor|codex|gemini>
+samekit resolve <skill|rule|mcp>:<name> --pick <store|antigravity|claude|grok|codex|gemini>
 samekit secret set <name> [value] | list | delete <name>
 samekit ignore add <skill|rule|mcp>:<name> | remove <item> | list
 samekit harness set <harnesses...> | auto

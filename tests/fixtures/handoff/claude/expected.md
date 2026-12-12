@@ -4,7 +4,7 @@
 - **Project:** `~/code/app`
 - **Also touched:** `~/code/shared-lib`
 - **Branch:** `main` (the session was on `feat/retries`)
-- **Context at end:** ~85,005 tokens (claude-opus-5-5)
+- **Context at end:** ~85,005 tokens (claude-opus-5-5, 42% of an estimated 200,000)
 - **Generated:** <time>
 
 ## Goal

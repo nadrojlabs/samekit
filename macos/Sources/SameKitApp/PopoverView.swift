@@ -3,6 +3,7 @@ import SwiftUI
 private enum PopoverTab: String, CaseIterable {
     case overview = "Overview"
     case library = "Library"
+    case handoff = "Hand off"
 }
 
 private enum LibraryFilter: String, CaseIterable {
@@ -78,6 +79,10 @@ struct PopoverView: View {
                     Divider()
                 }
 
+                if let handoff = appState.lastHandoff {
+                    handoffBanner(handoff)
+                }
+
                 Picker("", selection: $selectedTab) {
                     ForEach(PopoverTab.allCases, id: \.self) { tab in
                         Text(tab.rawValue).tag(tab)
@@ -93,6 +98,8 @@ struct PopoverView: View {
                     overviewSection(status: status)
                 case .library:
                     librarySection(status: status)
+                case .handoff:
+                    handoffSection
                 }
             } else if let err = appState.errorMessage {
                 errorBanner(err)
@@ -114,7 +121,18 @@ struct PopoverView: View {
         .frame(width: 390)
         .background(popoverBackground.ignoresSafeArea())
         .onAppear {
-            Task { await appState.refreshStatus() }
+            Task {
+                await appState.refreshStatus()
+                await appState.refreshHandoffWarnings()
+                if selectedTab == .handoff {
+                    await appState.refreshHandoffs()
+                }
+            }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .handoff {
+                Task { await appState.refreshHandoffs() }
+            }
         }
     }
 
@@ -140,7 +158,8 @@ struct PopoverView: View {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if let status = appState.status {
                     Text(headerSubtitle(status))
                         .font(.caption)
@@ -284,6 +303,36 @@ struct PopoverView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
+
+            ForEach(appState.handoffWarnings) { warning in
+                HStack(spacing: 8) {
+                    Image(systemName: "hourglass")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(warning.message)
+                            .font(.caption.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let title = warning.title, !title.isEmpty {
+                            Text(title)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Button(handoffButtonTitle(warning.sessionId)) {
+                        Task { await appState.handOff(sessionId: warning.sessionId, project: nil) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(appState.handoffInProgress != nil)
+                    .help(handoffTooltip)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            }
 
             ForEach(status.conflicts) { conflict in
                 VStack(alignment: .leading, spacing: 6) {
@@ -598,6 +647,203 @@ struct PopoverView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
     }
+
+    // MARK: - Hand off tab
+
+    private var handoffSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Switch AI tools mid-task: pick a session, click Hand off, then paste into the other tool as your first message.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Recent sessions")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                    Spacer()
+                    if appState.isLoadingHandoffs {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Button {
+                            Task { await appState.refreshHandoffs() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Reload sessions")
+                    }
+                }
+
+                if appState.handoffSessions.isEmpty && !appState.isLoadingHandoffs {
+                    Text("No sessions in the last 7 days.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(appState.handoffSessions) { session in
+                            handoffRow(session)
+                        }
+                    }
+                }
+                .frame(minHeight: min(CGFloat(appState.handoffSessions.count), 8) * 38, maxHeight: 320)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Hand off from")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                ForEach(AppState.handoffHarnessOptions, id: \.id) { option in
+                    let on = appState.isHandoffHarnessOn(option.id)
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await appState.toggleHandoffHarness(option.id) }
+                        } label: {
+                            Image(systemName: on ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 12))
+                                .foregroundStyle(
+                                    on ? Color(red: 0.06, green: 0.46, blue: 0.43) : Color.secondary.opacity(0.6)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(on ? "Stop handing off from \(option.name)" : "Hand off from \(option.name)")
+                        Text(option.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(on ? .primary : .secondary)
+                    }
+                }
+                Text("Separate from sync. A handoff saves .samekit/handoff.md in the project and copies a resume prompt to paste into the next harness.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+    }
+
+    private func handoffRow(_ session: HandoffSession) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(session.harnessName)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(session.projectName)
+                        .font(.system(size: 12))
+                        .foregroundStyle(session.projectExists ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Text(handoffDetail(session))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button(handoffButtonTitle(session.sessionId)) {
+                Task { await appState.handOff(sessionId: session.sessionId, project: session.project) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(appState.handoffInProgress != nil || !session.projectExists || session.error != nil)
+            .help(handoffHelp(session))
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func handoffButtonTitle(_ sessionId: String) -> String {
+        if appState.handoffInProgress == sessionId { return "Writing…" }
+        if appState.recentlyCopied == sessionId { return "Copied ✓" }
+        return "Hand off"
+    }
+
+    private func handoffBanner(_ handoff: HandoffConfirmation) -> some View {
+        let green = Color(red: 0.06, green: 0.55, blue: 0.35)
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(green)
+                .font(.system(size: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Copied the \(handoff.projectName) handoff")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Open another AI tool in \(handoff.projectName) and paste (⌘V) as your first message.")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if handoff.handoffPath != nil {
+                    Button("Show file") {
+                        appState.revealHandoffFile()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Show .samekit/handoff.md in Finder")
+                }
+            }
+            Spacer()
+            Button {
+                appState.lastHandoff = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Dismiss")
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(green.opacity(0.35), lineWidth: 1))
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+    }
+
+    private func handoffDetail(_ session: HandoffSession) -> String {
+        let rel = RelativeDateTimeFormatter()
+        rel.unitsStyle = .abbreviated
+        var parts = [rel.localizedString(for: Date(timeIntervalSince1970: TimeInterval(session.modified)), relativeTo: Date())]
+        if let pct = session.contextPercent {
+            parts.append("\(pct)% context")
+        }
+        if let rate = session.rateLimitPercent {
+            parts.append("\(Int(rate.rounded()))% rate limit")
+        }
+        if session.current {
+            parts.append("this session")
+        }
+        if session.error != nil {
+            parts.append("unreadable")
+        } else if !session.projectExists {
+            parts.append("folder not found")
+        }
+        if let title = session.title, !title.isEmpty {
+            parts.append(title)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func handoffHelp(_ session: HandoffSession) -> String {
+        if let error = session.error {
+            return "Couldn't read this session: \(error)"
+        }
+        if !session.projectExists {
+            return "The project folder isn't there anymore. If it moved, run `samekit handoff --session \(session.sessionId.prefix(8))` in its new folder."
+        }
+        return handoffTooltip
+    }
+
+    /// Kept short: popover tooltips show unreliably, so the tab's intro line explains the steps.
+    private let handoffTooltip = "Copy a resume prompt for another AI tool"
 
     private func connectGitCard(compactBanner: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {

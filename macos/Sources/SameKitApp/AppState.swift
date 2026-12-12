@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ServiceManagement
+import UserNotifications
 
 @MainActor
 final class AppState: ObservableObject {
@@ -23,8 +24,28 @@ final class AppState: ObservableObject {
         }
     }
     @Published var launchAtLogin = false
+    @Published var handoffWarnings: [HandoffWarning] = []
+    @Published var handoffSessions: [HandoffSession] = []
+    /// Harnesses handoffs read from (`samekit harness handoff`). Empty means all of them.
+    @Published var handoffHarnesses: [String] = []
+    @Published var isLoadingHandoffs = false
+    /// The session a handoff is being written for, while it runs.
+    @Published var handoffInProgress: String?
+    /// The last handoff copied, for the confirmation banner.
+    @Published var lastHandoff: HandoffConfirmation?
+    /// The session whose button shows "Copied ✓" for a few seconds.
+    @Published var recentlyCopied: String?
+
+    /// Harnesses with a session reader, in menu order.
+    static let handoffHarnessOptions: [(id: String, name: String)] = [
+        ("claude", "Claude Code"),
+        ("antigravity", "Antigravity"),
+        ("codex", "Codex CLI"),
+        ("cursor", "Grok Build")
+    ]
 
     private let bridge = EngineBridge()
+    private var warningTimer: Timer?
 
     init() {
         let saved = UserDefaults.standard.object(forKey: "samekit.autoSync") as? Bool
@@ -35,6 +56,13 @@ final class AppState: ObservableObject {
             if self.autoSyncEnabled && self.isInitialized {
                 self.startBackgroundWatcher()
             }
+            await self.refreshHandoffWarnings()
+        }
+        // Harness logs change without a sync event, so warnings are checked on their own timer.
+        warningTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshHandoffWarnings()
+            }
         }
     }
 
@@ -43,8 +71,10 @@ final class AppState: ObservableObject {
     }
 
     var attentionCount: Int {
-        guard let status else { return 0 }
-        return status.conflicts.count + status.missingSecrets.count + status.oauthReminders.count
+        let sync = status.map {
+            $0.conflicts.count + $0.missingSecrets.count + $0.oauthReminders.count
+        } ?? 0
+        return sync + handoffWarnings.count
     }
 
     var menuBarSymbol: String {
@@ -474,6 +504,134 @@ final class AppState: ObservableObject {
     private func copyToClipboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    // MARK: - Handoff
+
+    func isHandoffHarnessOn(_ harnessId: String) -> Bool {
+        handoffHarnesses.isEmpty || handoffHarnesses.contains(harnessId)
+    }
+
+    /// Sessions close to their context window or rate limit. Quiet on failure, so an older
+    /// `samekit` binary without `--warnings` shows nothing instead of an error.
+    func refreshHandoffWarnings() async {
+        guard let warnings: [HandoffWarning] = try? await bridge.runJSON(["handoff", "--warnings"]) else {
+            return
+        }
+        self.handoffWarnings = warnings
+        notifyNewWarnings(warnings)
+    }
+
+    /// Recent sessions and the harness setting, for the Hand off tab.
+    func refreshHandoffs() async {
+        guard !isLoadingHandoffs else { return }
+        isLoadingHandoffs = true
+        defer { isLoadingHandoffs = false }
+        do {
+            let sessions: [HandoffSession] = try await bridge.runJSON(["handoff", "--list", "--limit", "8"])
+            let setting: HandoffHarnessSetting = try await bridge.runJSON(["harness", "handoff"])
+            self.handoffSessions = sessions
+            self.handoffHarnesses = setting.handoffHarnesses
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleHandoffHarness(_ harnessId: String) async {
+        let all = Self.handoffHarnessOptions.map { $0.id }
+        var next = all.filter { isHandoffHarnessOn($0) }
+        if let idx = next.firstIndex(of: harnessId) {
+            if next.count == 1 {
+                self.errorMessage = "At least one harness must stay on for handoffs."
+                return
+            }
+            next.remove(at: idx)
+        } else {
+            next.append(harnessId)
+        }
+        let args = next.count == all.count ? ["harness", "handoff", "--all"] : ["harness", "handoff"] + next
+        do {
+            let setting: HandoffHarnessSetting = try await bridge.runJSON(args)
+            self.handoffHarnesses = setting.handoffHarnesses
+            self.errorMessage = nil
+            self.lastActionNote = "Updated which harnesses hand off"
+            await refreshHandoffs()
+            await refreshHandoffWarnings()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Writes the handoff for one session and copies its resume prompt. `project` is the
+    /// session's folder when known; otherwise `samekit` finds it from the session.
+    func handOff(sessionId: String, project: String?) async {
+        guard handoffInProgress == nil else { return }
+        handoffInProgress = sessionId
+        defer { handoffInProgress = nil }
+        do {
+            let result: HandoffResult = try await bridge.runJSON(
+                ["handoff", "--session", sessionId, "--no-clipboard"],
+                cwd: project ?? NSHomeDirectory()
+            )
+            copyToClipboard(result.resumePrompt)
+            let name = URL(fileURLWithPath: result.project).lastPathComponent
+            self.errorMessage = nil
+            // The green banner confirms it; a header note would repeat it.
+            self.lastActionNote = nil
+            self.lastHandoff = HandoffConfirmation(
+                sessionId: sessionId,
+                projectName: name,
+                handoffPath: result.handoffPath
+            )
+            self.recentlyCopied = sessionId
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if self?.recentlyCopied == sessionId {
+                    self?.recentlyCopied = nil
+                }
+            }
+            postNotification(
+                id: "handoff-\(sessionId)",
+                title: "Copied the \(name) handoff",
+                body: "Open another AI tool in \(name) and paste (⌘V) as your first message."
+            )
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Notifies once per session and warning kind. Needs the bundled app: notifications
+    /// require a bundle identifier.
+    private func notifyNewWarnings(_ warnings: [HandoffWarning]) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let key = "samekit.handoffNotified"
+        var seen = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let fresh = warnings.filter { !seen.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        seen.append(contentsOf: fresh.map { $0.id })
+        UserDefaults.standard.set(Array(seen.suffix(200)), forKey: key)
+        for warning in fresh {
+            postNotification(id: warning.id, title: "SameKit", body: warning.message)
+        }
+    }
+
+    /// Posts a macOS notification. Needs the bundled app: notifications require a bundle
+    /// identifier. macOS asks for permission the first time.
+    private func postNotification(id: String, title: String, body: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            UNUserNotificationCenter.current()
+                .add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        }
+    }
+
+    func revealHandoffFile() {
+        guard let path = lastHandoff?.handoffPath else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     func openStoreInFinder() {

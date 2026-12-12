@@ -190,3 +190,98 @@ struct ConnectReport: Codable {
         case autoEnabledGitProfiles = "auto_enabled_git_profiles"
     }
 }
+
+// MARK: - Handoff
+
+/// A session close to its context window or rate limit (`samekit handoff --warnings --json`).
+struct HandoffWarning: Codable, Identifiable, Hashable {
+    var id: String { "\(harness):\(sessionId):\(kind)" }
+    let harness: String
+    let harnessName: String
+    let sessionId: String
+    let title: String?
+    let kind: String
+    let percent: Int
+    let reached: Bool
+    let resetsAt: UInt64?
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case harness, title, kind, percent, reached, message
+        case harnessName = "harness_name"
+        case sessionId = "session_id"
+        case resetsAt = "resets_at"
+    }
+}
+
+/// One row of `samekit handoff --list --json`.
+struct HandoffSession: Codable, Identifiable, Hashable {
+    var id: String { "\(harness):\(sessionId)" }
+    let harness: String
+    let harnessName: String
+    let sessionId: String
+    let title: String?
+    let modified: UInt64
+    let project: String?
+    let projectExists: Bool
+    let scratch: Bool
+    let contextTokens: UInt64?
+    let contextLimit: UInt64?
+    let rateLimitPercent: Double?
+    let current: Bool
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case harness, title, modified, project, scratch, current, error
+        case harnessName = "harness_name"
+        case sessionId = "session_id"
+        case projectExists = "project_exists"
+        case contextTokens = "context_tokens"
+        case contextLimit = "context_limit"
+        case rateLimitPercent = "rate_limit_percent"
+    }
+
+    var projectName: String {
+        if scratch { return "Scratch workspace" }
+        guard let project else { return "Project unknown" }
+        return URL(fileURLWithPath: project).lastPathComponent
+    }
+
+    var contextPercent: Int? {
+        guard let used = contextTokens, let limit = contextLimit, limit > 0 else { return nil }
+        return Int(used * 100 / limit)
+    }
+}
+
+/// `samekit harness handoff --json`. Empty means every harness.
+struct HandoffHarnessSetting: Codable {
+    let handoffHarnesses: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case handoffHarnesses = "handoff_harnesses"
+    }
+}
+
+/// Shown in the popover after a handoff is copied, until dismissed or replaced.
+struct HandoffConfirmation: Equatable {
+    let sessionId: String
+    let projectName: String
+    let handoffPath: String?
+}
+
+/// The parts of `samekit handoff --json` the menu bar uses.
+struct HandoffResult: Codable {
+    let project: String
+    let handoffPath: String?
+    let resumePrompt: String
+    let fallbackReason: String?
+    let tokensEstimate: Int
+
+    enum CodingKeys: String, CodingKey {
+        case project
+        case handoffPath = "handoff_path"
+        case resumePrompt = "resume_prompt"
+        case fallbackReason = "fallback_reason"
+        case tokensEstimate = "tokens_estimate"
+    }
+}

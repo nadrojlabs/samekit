@@ -46,8 +46,8 @@ final class EngineBridge: @unchecked Sendable {
         return nil
     }
 
-    func runJSON<T: Decodable>(_ args: [String], stdin: String? = nil) async throws -> T {
-        let data = try await runRaw(args + ["--json"], stdin: stdin)
+    func runJSON<T: Decodable>(_ args: [String], stdin: String? = nil, cwd: String? = nil) async throws -> T {
+        let data = try await runRaw(args + ["--json"], stdin: stdin, cwd: cwd)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -57,7 +57,7 @@ final class EngineBridge: @unchecked Sendable {
     }
 
     @discardableResult
-    func runRaw(_ args: [String], stdin: String? = nil) async throws -> Data {
+    func runRaw(_ args: [String], stdin: String? = nil, cwd: String? = nil) async throws -> Data {
         guard let bin = resolveBinaryPath() else {
             throw EngineError.binaryNotFound
         }
@@ -68,6 +68,9 @@ final class EngineBridge: @unchecked Sendable {
                 proc.executableURL = URL(fileURLWithPath: bin)
                 proc.arguments = args
                 proc.environment = Self.enrichedEnvironment()
+                if let cwd {
+                    proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
+                }
 
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()

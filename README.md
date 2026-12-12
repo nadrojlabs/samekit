@@ -10,7 +10,7 @@
 > **Site & guides:** **[samekit.dev](https://samekit.dev)** · [5-Harness Config Paths](https://samekit.dev/guides/ai-harness-config-paths) · [vs. Symlinks & Dotfiles](https://samekit.dev/compare/samekit-vs-symlinks)
 
 <p align="center">
-  <img src="https://github.com/nadrojlabs/samekit/releases/download/v0.1.4/samekit-demo.gif" alt="SameKit syncing AI coding skills, rules, and MCP servers across harnesses and machines" width="900" />
+  <img src="https://github.com/nadrojlabs/samekit/releases/download/v0.2.1/samekit-demo.gif" alt="SameKit syncing AI coding skills, rules, and MCP servers across harnesses and machines, and handing a task off to another AI tool" width="900" />
 </p>
 
 Most developers bounce between Antigravity, Claude Code, Grok Build (formerly Cursor), Codex CLI, and Gemini CLI, often across a work laptop and one or more personal computers. Every tool stores skills, global rules, and MCP servers in a different folder and format.

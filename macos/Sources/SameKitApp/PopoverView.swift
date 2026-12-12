@@ -137,7 +137,7 @@ struct PopoverView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.4"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
         return "v\(ver)"
     }
 

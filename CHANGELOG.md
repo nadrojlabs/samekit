@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
+
+## 0.2.0
+
+### Added
+
+- **`samekit handoff`**: when one AI coding harness hits a token or rate limit, hand the task to another. It reads the session logs that Claude Code, Antigravity, Codex CLI and Grok Build already keep on your machine, plus git, and writes `.samekit/handoff.md` with the goal, the harness's own summary, files edited, recent commands and results, the agent's last message, recent commits and uncommitted changes. It copies a short resume prompt to paste into the next harness. No LLM, no tokens, no network.
+  - Fits in about 2.5k tokens. Secrets in commands and messages are redacted, and sensitive files such as `.env` are listed without their contents.
+  - Keeps the previous handoff as `handoff.prev.md` and adds `.samekit/` to the repo's `.git/info/exclude`.
+  - With no readable session, falls back to a git-only handoff.
+  - `--list` shows recent sessions across harnesses and projects. `--from <harness>` picks a harness. `--session <id>` picks an exact session, of any age, including projects that moved folders.
+  - Skips the session it runs inside of in Claude Code and Codex CLI. Grok Build support for this is unconfirmed, and Antigravity doesn't expose its session.
+  - `--check` confirms each harness's newest session still parses, useful after a harness update.
+  - `--warnings` lists sessions near their context window (85%) or rate limit (80%). Thresholds are configurable in `machine.toml`.
+- **`samekit harness handoff`**: choose which harnesses to hand off from, separately from sync. The default is every harness.
+- **Menu bar app**:
+  - a **Hand off** tab with recent sessions and a one-click handoff, plus **Hand off from** checkboxes
+  - limit warnings under **Needs attention**, with a badge on the menu bar icon and a macOS notification
+  - a confirmation banner after each handoff
+
+### Changed
+
+- The macOS release binary is about 7 MB, up from about 5 MB, since it now includes the handoff code and a bundled SQLite for reading Grok Build chats.

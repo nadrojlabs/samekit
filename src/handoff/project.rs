@@ -34,8 +34,10 @@ impl Scratch {
         let mut prefixes = vec![
             PathBuf::from("/tmp"),
             PathBuf::from("/private/tmp"),
-            home.join(".gemini/antigravity/brain"),
-            home.join(".claude/projects"),
+            // Harness settings, skills and logs. Edits there are setup work, not a project.
+            home.join(".claude"),
+            home.join(".codex"),
+            home.join(".gemini"),
             // The Codex desktop app's throwaway per-chat workspaces: Documents/Codex/<date>/<slug>.
             home.join("Documents/Codex"),
         ];
@@ -340,6 +342,10 @@ mod tests {
         assert!(scratch.is_scratch(&claude_scratch));
         assert!(scratch.is_scratch(&home.join("Documents/Codex/2026-12-10/are-x20/hello.py")));
         assert!(!scratch.is_scratch(&home.join("Library/Application Support/Claude/config.json")));
+        // Harness settings and skills are setup work, not a project.
+        assert!(scratch.is_scratch(&home.join(".claude/skills/deslop/SKILL.md")));
+        assert!(scratch.is_scratch(&home.join(".codex/config.toml")));
+        assert!(!scratch.is_scratch(&home.join(".claudette/x.md")));
 
         // /tmp is scratch, unless the home folder itself lives there.
         let normal = Scratch::for_home(Path::new("/Users/test"));

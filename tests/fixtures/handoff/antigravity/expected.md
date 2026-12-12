@@ -4,7 +4,7 @@
 - **Project:** `~/code/app`
 - **Also touched:** `~/code/design-tokens`
 - **Branch:** `main`
-- **Context at end:** ~43,500 tokens (gemini-4-pro)
+- **Context at end:** ~43,500 tokens (gemini-4-pro, 4% of an estimated 1,048,576)
 - **Generated:** <time>
 
 ## Goal

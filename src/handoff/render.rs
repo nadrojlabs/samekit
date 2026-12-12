@@ -180,7 +180,14 @@ pub fn markdown(input: &RenderInput, redactor: &Redactor) -> String {
             let pct = d
                 .context_limit
                 .filter(|l| *l > 0)
-                .map(|l| format!(", {}% of {}", tokens * 100 / l, thousands(l)))
+                .map(|l| {
+                    let estimated = if d.context_limit_estimated {
+                        "an estimated "
+                    } else {
+                        ""
+                    };
+                    format!(", {}% of {estimated}{}", tokens * 100 / l, thousands(l))
+                })
                 .unwrap_or_default();
             header.push(format!(
                 "- **Context at end:** ~{} tokens ({model}{pct})",

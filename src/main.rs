@@ -5,6 +5,7 @@ use samekit::config::{
     load_machine_config, load_store_config, save_machine_config, save_store_config, SameKitPaths,
 };
 use samekit::git::{detect_gh_auth, run_isolated_gh_login};
+use samekit::handoff::limits::{limit_warnings, Thresholds};
 use samekit::handoff::output::Clipboard;
 use samekit::handoff::{
     build_handoff, check_harnesses, current_sessions, list_sessions, HandoffOptions, Selection,
@@ -112,6 +113,9 @@ enum Commands {
         /// How many sessions --list shows
         #[arg(long, default_value_t = 10, requires = "list")]
         limit: usize,
+        /// Show sessions close to their context window or rate limit (used by the menu bar)
+        #[arg(long, conflicts_with_all = ["stdout", "no_clipboard", "session", "check", "list", "from"])]
+        warnings: bool,
     },
 
     /// Watch harness folders and sync automatically in the background
@@ -533,17 +537,33 @@ fn main() -> Result<()> {
             session,
             check,
             limit,
+            warnings,
         } => {
+            let machine = load_machine_config(&paths.machine_config).ok();
             // `samekit harness handoff` decides which harnesses to read; empty means all.
-            let harnesses = load_machine_config(&paths.machine_config)
-                .map(|m| m.handoff_harnesses)
+            let harnesses = machine
+                .as_ref()
+                .map(|m| m.handoff_harnesses.clone())
                 .unwrap_or_default();
             let select = Selection {
                 from,
                 session,
                 exclude: current_sessions(|name| std::env::var(name).ok()),
             };
-            if list {
+            if warnings {
+                let defaults = Thresholds::default();
+                let thresholds = Thresholds {
+                    context: machine
+                        .as_ref()
+                        .and_then(|m| m.handoff_context_warn_percent)
+                        .unwrap_or(defaults.context),
+                    rate_limit: machine
+                        .as_ref()
+                        .and_then(|m| m.handoff_rate_limit_warn_percent)
+                        .unwrap_or(defaults.rate_limit),
+                };
+                run_handoff_warnings(&paths, &harnesses, thresholds, cli.json)?;
+            } else if list {
                 run_handoff_list(&paths, &harnesses, &select, limit, cli.json)?;
             } else if check {
                 run_handoff_check(&paths, &harnesses, cli.json)?;
@@ -1352,6 +1372,41 @@ fn logical_cwd() -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .filter(|p| p.canonicalize().ok() == real.canonicalize().ok());
     Ok(logical.unwrap_or(real))
+}
+
+fn run_handoff_warnings(
+    paths: &SameKitPaths,
+    harnesses: &[Harness],
+    thresholds: Thresholds,
+    json: bool,
+) -> Result<()> {
+    let warnings = limit_warnings(
+        &paths.home,
+        harnesses,
+        thresholds,
+        std::time::SystemTime::now(),
+    );
+    if json {
+        println!("{}", serde_json::to_string_pretty(&warnings)?);
+        return Ok(());
+    }
+    if warnings.is_empty() {
+        println!(
+            "{} No session is near its context window ({}%) or rate limit ({}%).",
+            "ok".green().bold(),
+            thresholds.context,
+            thresholds.rate_limit
+        );
+    }
+    for w in &warnings {
+        println!(
+            "{} {}  {}",
+            "!".yellow().bold(),
+            w.message,
+            format!("(session {})", short_id(&w.session_id)).dimmed()
+        );
+    }
+    Ok(())
 }
 
 /// Parses `samekit harness handoff` arguments, refusing harnesses without a session reader.

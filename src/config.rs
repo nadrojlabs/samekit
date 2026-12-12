@@ -23,6 +23,12 @@ pub struct MachineConfig {
     /// which is about sync. Empty means every harness with sessions on this machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoff_harnesses: Vec<Harness>,
+    /// Warn when a session's context passes this percent of its window (default 85).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_context_warn_percent: Option<u8>,
+    /// Warn when a harness's rate limit passes this percent (default 80).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_rate_limit_warn_percent: Option<u8>,
 }
 
 fn default_true() -> bool {
@@ -54,6 +60,8 @@ impl Default for MachineConfig {
             ignored_items: Vec::new(),
             local_only_profiles: default_local_only_profiles(),
             handoff_harnesses: Vec::new(),
+            handoff_context_warn_percent: None,
+            handoff_rate_limit_warn_percent: None,
         }
     }
 }

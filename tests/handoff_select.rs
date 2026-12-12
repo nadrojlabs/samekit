@@ -449,3 +449,49 @@ fn harness_handoff_setting_limits_the_handoff() {
     );
     assert_eq!(picked().as_deref(), Some("codex"));
 }
+
+/// `--warnings`: context against the window (estimated for Claude Code from its model) and the
+/// Codex rate limit, which counts only until its window resets.
+#[test]
+fn warnings_flag_sessions_near_their_limits() {
+    use samekit::handoff::limits::{limit_warnings, Thresholds};
+    let env = setup();
+    add_claude(&env, CLAUDE_ID, &env.repo, 600);
+    add_codex(&env, &env.repo, 60);
+    // Before the Codex fixture's weekly window resets (secondary: 83% used).
+    let before_reset = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_378_000);
+    let thresholds = Thresholds {
+        context: 40,
+        rate_limit: 80,
+    };
+
+    let found = limit_warnings(&env.home, &[], thresholds, before_reset);
+    let summary: Vec<(&str, &str, u64)> = found
+        .iter()
+        .map(|w| (w.harness.as_str(), w.kind.as_str(), w.percent))
+        .collect();
+    // Claude: 85,005 of an estimated 200,000 = 42%. Codex context is 23% of 272,000.
+    assert_eq!(
+        summary,
+        [("claude", "context", 42), ("codex", "rate_limit", 83)]
+    );
+    assert_eq!(
+        found[1].message,
+        "Codex CLI is at 83% of its rate limit. Prepare a handoff?"
+    );
+    assert_eq!(found[1].resets_at, Some(1_796_900_000));
+
+    // Defaults (85% context): only the rate limit.
+    let found = limit_warnings(&env.home, &[], Thresholds::default(), before_reset);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, "rate_limit");
+
+    // Once the window has reset, the old reading no longer warns.
+    let after_reset = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_900_001);
+    assert!(limit_warnings(&env.home, &[], Thresholds::default(), after_reset).is_empty());
+
+    // The handoff harness setting applies here too.
+    let found = limit_warnings(&env.home, &[Harness::Claude], thresholds, before_reset);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].harness, "claude");
+}

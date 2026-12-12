@@ -6,6 +6,7 @@
 pub mod adapters;
 pub mod digest;
 pub mod gitstate;
+pub mod limits;
 pub mod output;
 pub mod project;
 pub mod redact;
@@ -14,7 +15,7 @@ pub mod render;
 use crate::model::Harness;
 use adapters::SessionAdapter;
 use anyhow::{bail, Result};
-use digest::SessionRef;
+use digest::{SessionDigest, SessionRef};
 use output::Clipboard;
 use project::{ProjectInference, RootSource, Scratch};
 use redact::Redactor;
@@ -150,7 +151,7 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
         None => None,
     };
     let picked_digest = match &picked {
-        Some((adapter, sref)) => Some(adapter.digest(sref).map_err(|e| {
+        Some((adapter, sref)) => Some(read_digest(*adapter, sref, &opts.home).map_err(|e| {
             anyhow::anyhow!(
                 "Couldn't read {} session {}: {e:#}",
                 adapter.harness().display_name(),
@@ -196,7 +197,7 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
     };
     let (session, digest, fallback_reason) = match found {
         Some((_, sref)) if picked_digest.is_some() => (Some(sref), picked_digest, None),
-        Some((adapter, sref)) => match adapter.digest(&sref) {
+        Some((adapter, sref)) => match read_digest(adapter, &sref, &opts.home) {
             Ok(d) => (Some(sref), Some(d), None),
             Err(e) => (
                 None,
@@ -340,6 +341,13 @@ fn enabled(configured: &[Harness], from: Option<Harness>) -> Vec<Harness> {
 
 /// Every session modified since `since`, newest first. An adapter that fails to list its
 /// sessions is skipped rather than failing the command.
+/// Parses a session and fills in the context window from the model when the log lacks it.
+fn read_digest(adapter: &dyn SessionAdapter, s: &SessionRef, home: &Path) -> Result<SessionDigest> {
+    let mut d = adapter.digest(s)?;
+    limits::fill_context_limit(&mut d, home);
+    Ok(d)
+}
+
 fn discover_all<'a>(
     adapters: &'a [Box<dyn SessionAdapter>],
     home: &Path,
@@ -465,7 +473,7 @@ pub fn list_sessions(
         .into_iter()
         .take(limit)
         .map(|(adapter, s)| {
-            let digest = adapter.digest(&s);
+            let digest = read_digest(adapter, &s, home);
             let d = digest.as_ref().ok();
             let project = d.and_then(|d| {
                 let edits: Vec<PathBuf> = d.edits.iter().map(|e| e.path.clone()).collect();

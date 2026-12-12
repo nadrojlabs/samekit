@@ -70,6 +70,8 @@ pub struct SessionDigest {
     pub harness_version: Option<String>,
     pub context_tokens: Option<u64>,
     pub context_limit: Option<u64>,
+    /// True when `context_limit` comes from the model table, not from the log.
+    pub context_limit_estimated: bool,
     pub rate_limit: Option<RateLimit>,
     pub user_messages: Vec<Msg>,
     pub edits: Vec<Edit>,
@@ -95,6 +97,7 @@ impl SessionDigest {
             harness_version: None,
             context_tokens: None,
             context_limit: None,
+            context_limit_estimated: false,
             rate_limit: None,
             user_messages: Vec::new(),
             edits: Vec::new(),

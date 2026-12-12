@@ -1,6 +1,7 @@
 //! Per-harness parsing against synthetic session samples in `tests/fixtures/handoff/`.
 //! Samples use `{{HOME}}` and `{{PROJECT}}` placeholders, filled in per test.
 
+use samekit::handoff::adapters::antigravity::{self, AntigravityAdapter};
 use samekit::handoff::adapters::claude::{self, ClaudeAdapter};
 use samekit::handoff::adapters::SessionAdapter;
 use samekit::handoff::digest::SessionRef;
@@ -162,6 +163,240 @@ fn claude_discovery_and_touches() {
         .discover(Path::new("/nonexistent"), SystemTime::UNIX_EPOCH)
         .unwrap()
         .is_empty());
+}
+
+const AG_TRANSCRIPT: &str = include_str!("fixtures/handoff/antigravity/transcript_full.jsonl");
+const AG_TASK: &str = include_str!("fixtures/handoff/antigravity/task.md");
+const AG_WALKTHROUGH: &str = include_str!("fixtures/handoff/antigravity/walkthrough.md");
+const AG_ANNOTATION: &str = include_str!("fixtures/handoff/antigravity/annotations.pbtxt");
+const AG_SUBAGENT: &str = include_str!("fixtures/handoff/antigravity/subagent_transcript.jsonl");
+const AG_ID: &str = "aaaaaaaa-1111-2222-3333-444444444444";
+
+#[test]
+fn antigravity_transcript_parses_into_a_digest() {
+    let text = fill(AG_TRANSCRIPT, HOME, PROJECT);
+    let d = antigravity::parse(Cursor::new(text), AG_ID).unwrap();
+
+    assert_eq!(d.harness, Harness::Antigravity);
+    assert_eq!(d.model.as_deref(), Some("gemini-4-pro"));
+    assert_eq!(d.context_tokens, Some(43_500)); // last turn: 31,000 + 12,500 cached
+
+    // Only text inside <USER_REQUEST>; settings changes and metadata are dropped.
+    let users: Vec<&str> = d.user_messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        users,
+        vec![
+            format!("Add a dark mode toggle to the settings page in {PROJECT}/src/settings.tsx and persist the choice.").as_str(),
+            "ok",
+            "Also make the toggle respect the system theme by default.",
+        ]
+    );
+
+    // Edits from current and older tool names, with JSON-encoded paths unwrapped.
+    let edits: Vec<String> = d
+        .edits
+        .iter()
+        .map(|e| e.path.display().to_string())
+        .collect();
+    assert_eq!(
+        edits,
+        vec![
+            format!("{PROJECT}/src/settings.tsx"),
+            format!("{PROJECT}/src/theme.ts"),
+            format!(
+                "{HOME}/.gemini/antigravity/brain/00000000-0000-0000-0000-000000000001/task.md"
+            ),
+            format!("{HOME}/code/design-tokens/colors.json"),
+        ]
+    );
+
+    // Results matched by position within a turn. The interrupted turn's second command
+    // gets no result, and the next turn's results don't shift onto it.
+    let cmds: Vec<(&str, bool, Option<i32>, &str)> = d
+        .commands
+        .iter()
+        .map(|c| (c.cmd.as_str(), c.error, c.exit_code, c.output_tail.as_str()))
+        .collect();
+    assert_eq!(
+        cmds,
+        vec![
+            (
+                "npm test",
+                true,
+                Some(1),
+                "FAIL src/settings.test.tsx ⏎ ● toggle persists ⏎ Tests: 1 failed, 4 passed"
+            ),
+            ("npm run lint", false, Some(0), "No lint errors"),
+            ("npm run build", false, None, ""),
+            ("npm test", false, Some(0), "Tests: 6 passed"),
+        ]
+    );
+
+    assert_eq!(
+        d.last_agent_message.as_deref(),
+        Some("Dark mode now follows the system theme by default and the choice is saved in localStorage. All 6 tests pass.")
+    );
+    assert_eq!(
+        d.parser_warnings,
+        vec![
+            "unknown tool `brand_new_tool`".to_string(),
+            "unknown step type `NEW_STEP_TYPE`".to_string(),
+            "1 malformed line(s) skipped".to_string(),
+        ]
+    );
+    let all = serde_json::to_string(&d).unwrap();
+    assert!(!all.contains("must not appear"), "{all}");
+}
+
+/// Writes one Antigravity conversation folder: transcript, artifacts and title.
+fn write_ag_conversation(root: &Path, id: &str, transcript: Option<&str>) -> PathBuf {
+    let dir = root.join("brain").join(id);
+    let logs = dir.join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    if let Some(t) = transcript {
+        fs::write(logs.join("transcript_full.jsonl"), t).unwrap();
+    }
+    fs::write(dir.join("task.md"), AG_TASK).unwrap();
+    fs::write(dir.join("walkthrough.md"), AG_WALKTHROUGH).unwrap();
+    fs::create_dir_all(root.join("annotations")).unwrap();
+    fs::write(
+        root.join("annotations").join(format!("{id}.pbtxt")),
+        AG_ANNOTATION,
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn antigravity_discovery_dedupes_and_skips_subagents() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let project = home.join("code/web");
+    fs::create_dir_all(&project).unwrap();
+    let transcript = fill(
+        AG_TRANSCRIPT,
+        &home.display().to_string(),
+        &project.display().to_string(),
+    );
+    let app = home.join(".gemini/antigravity");
+    let ide = home.join(".gemini/antigravity-ide");
+
+    write_ag_conversation(&app, AG_ID, Some(&transcript));
+    // An older copy of the same conversation in the IDE folder: the app copy wins.
+    let old = write_ag_conversation(&ide, AG_ID, Some("{}"));
+    let past = SystemTime::now() - Duration::from_secs(600);
+    for f in [
+        old.join(".system_generated/logs/transcript_full.jsonl"),
+        old.join("task.md"),
+        old.join("walkthrough.md"),
+    ] {
+        fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+    // A subagent: no title and a transcript that starts with a system message.
+    let sub = app.join("brain/bbbbbbbb-1111-2222-3333-444444444444/.system_generated/logs");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("transcript_full.jsonl"), AG_SUBAGENT).unwrap();
+    // An older conversation with artifacts only, and a helper folder that isn't a conversation.
+    let artifacts_only = "cccccccc-1111-2222-3333-444444444444";
+    let dir = app.join("brain").join(artifacts_only);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("implementation_plan.md"),
+        format!("# Plan\n\nEdit {}/src/app.ts\n", project.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(app.join("brain/tempmediaStorage")).unwrap();
+
+    let adapter = AntigravityAdapter;
+    let mut found = adapter
+        .discover(&home, SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec![AG_ID, artifacts_only]);
+    let main = &found[0];
+    assert!(
+        main.path.starts_with(&app),
+        "app copy wins: {}",
+        main.path.display()
+    );
+    assert_eq!(main.title.as_deref(), Some("Dark mode \"toggle\""));
+
+    // Matched by mentions, since Antigravity's workspace is often a parent folder.
+    assert!(adapter.touches(main, &project));
+    assert!(adapter.touches(main, &home.join("code/design-tokens")));
+    assert!(!adapter.touches(main, &home.join("code/other")));
+    assert!(adapter.touches(&found[1], &project)); // via its artifact
+
+    let d = adapter.digest(main).unwrap();
+    assert_eq!(d.title.as_deref(), Some("Dark mode \"toggle\""));
+    assert_eq!(
+        d.harness_summary.len(),
+        1,
+        "task.md only; walkthrough.md skipped"
+    );
+    assert!(d.harness_summary[0].starts_with("`task.md`: # Dark mode"));
+    assert!(d.harness_summary[0].contains("- [ ] Follow system theme by default"));
+    assert_eq!(
+        d.harness_summary_note.as_deref(),
+        Some("the agent's own artifacts")
+    );
+
+    let old_conv = adapter.digest(&found[1]).unwrap();
+    assert!(old_conv.user_messages.is_empty());
+    assert!(old_conv.harness_summary[0].starts_with("`implementation_plan.md`: # Plan"));
+    assert_eq!(
+        old_conv.parser_warnings,
+        vec!["no transcript (older conversation): artifacts only".to_string()]
+    );
+}
+
+/// Opt-in check against a real Antigravity conversation folder (read-only):
+/// `SAMEKIT_REAL_AG_CONVERSATION=~/.gemini/antigravity/brain/<id> cargo test real_antigravity -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_antigravity_conversation_smoke() {
+    let Ok(dir) = std::env::var("SAMEKIT_REAL_AG_CONVERSATION") else {
+        eprintln!("set SAMEKIT_REAL_AG_CONVERSATION to a brain/<id> folder");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let logs = dir.join(".system_generated/logs");
+    let path = [
+        logs.join("transcript_full.jsonl"),
+        logs.join("transcript.jsonl"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| dir.clone());
+    let session = SessionRef {
+        harness: Harness::Antigravity,
+        id,
+        path,
+        modified: 0,
+        title: None,
+        hint_dir: None,
+    };
+    let started = std::time::Instant::now();
+    let d = AntigravityAdapter.digest(&session).unwrap();
+    eprintln!(
+        "parsed in {:?}: model={:?} ctx={:?} users={} edits={} commands={} failed={} artifacts={} warnings={:?}",
+        started.elapsed(),
+        d.model,
+        d.context_tokens,
+        d.user_messages.len(),
+        d.edits.len(),
+        d.commands.len(),
+        d.commands.iter().filter(|c| c.error).count(),
+        d.harness_summary.len(),
+        d.parser_warnings
+    );
 }
 
 /// Opt-in check against a real session on this machine (read-only):

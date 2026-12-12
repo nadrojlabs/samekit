@@ -42,6 +42,8 @@ pub struct Command {
     pub exit_code: Option<i32>,
     /// True when the command failed (non-zero exit, rejected, or the tool reported an error).
     pub error: bool,
+    /// True when the log holds no result for it (interrupted, or still running at the end).
+    pub no_result: bool,
 }
 
 /// Rate-limit state, where the harness records it (Codex today).

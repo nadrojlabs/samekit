@@ -2,6 +2,7 @@
 //! them into a [`SessionDigest`]. Adapters are lenient: unknown entries become parser warnings,
 //! malformed lines are skipped, and nothing here panics on bad input.
 
+pub mod antigravity;
 pub mod claude;
 
 use super::digest::{SessionDigest, SessionRef};
@@ -29,7 +30,10 @@ pub trait SessionAdapter {
 
 /// Adapters for the harnesses enabled on this machine. An empty list means all of them.
 pub fn registry(enabled: &[Harness]) -> Vec<Box<dyn SessionAdapter>> {
-    let all: Vec<Box<dyn SessionAdapter>> = vec![Box::new(claude::ClaudeAdapter)];
+    let all: Vec<Box<dyn SessionAdapter>> = vec![
+        Box::new(claude::ClaudeAdapter),
+        Box::new(antigravity::AntigravityAdapter),
+    ];
     all.into_iter()
         .filter(|a| enabled.is_empty() || enabled.contains(&a.harness()))
         .collect()

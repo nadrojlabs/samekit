@@ -303,3 +303,42 @@ fn antigravity_session_handoff_matches_golden() {
     }
     assert_eq!(got, fs::read_to_string(&golden).unwrap());
 }
+
+/// A Codex session launched in the repo becomes a full handoff with context %, rate limit and
+/// the compaction summary. Compared with `tests/fixtures/handoff/codex/expected.md`
+/// (`SAMEKIT_UPDATE_GOLDEN=1` rewrites it).
+#[test]
+fn codex_session_handoff_matches_golden() {
+    let (tmp, home, repo) = setup();
+    fs::create_dir_all(home.join("code/design-tokens/.git")).unwrap();
+    let fill = |s: &str| {
+        s.replace("{{HOME}}", &home.display().to_string())
+            .replace("{{PROJECT}}", &repo.display().to_string())
+    };
+    let day = home.join(".codex/sessions/2026/12/03");
+    fs::create_dir_all(&day).unwrap();
+    fs::write(
+        day.join("rollout-2026-12-03T10-00-00-0b0b0b0b-1111-7222-8333-444444444444.jsonl"),
+        fill(include_str!("fixtures/handoff/codex/rollout.jsonl")),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".codex/session_index.jsonl"),
+        include_str!("fixtures/handoff/codex/session_index.jsonl"),
+    )
+    .unwrap();
+
+    let report = build_handoff(&options(repo.clone(), &home)).unwrap();
+    let session = report.session.as_ref().expect("session found");
+    assert_eq!(session.harness, "codex");
+    assert_eq!(report.also_touched, vec![home.join("code/design-tokens")]);
+    assert!(!report.markdown.contains("sk-fixture"));
+
+    let got = normalize(&report.markdown, tmp.path());
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff/codex/expected.md");
+    if std::env::var_os("SAMEKIT_UPDATE_GOLDEN").is_some() {
+        fs::write(&golden, &got).unwrap();
+    }
+    assert_eq!(got, fs::read_to_string(&golden).unwrap());
+}

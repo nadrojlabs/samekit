@@ -3,6 +3,7 @@
 
 use samekit::handoff::adapters::antigravity::{self, AntigravityAdapter};
 use samekit::handoff::adapters::claude::{self, ClaudeAdapter};
+use samekit::handoff::adapters::codex::{self, CodexAdapter};
 use samekit::handoff::adapters::SessionAdapter;
 use samekit::handoff::digest::SessionRef;
 use samekit::model::Harness;
@@ -353,6 +354,164 @@ fn antigravity_discovery_dedupes_and_skips_subagents() {
     assert_eq!(
         old_conv.parser_warnings,
         vec!["no transcript (older conversation): artifacts only".to_string()]
+    );
+}
+
+const CODEX_ROLLOUT: &str = include_str!("fixtures/handoff/codex/rollout.jsonl");
+const CODEX_INDEX: &str = include_str!("fixtures/handoff/codex/session_index.jsonl");
+const CODEX_ID: &str = "0b0b0b0b-1111-7222-8333-444444444444";
+
+#[test]
+fn codex_rollout_parses_into_a_digest() {
+    let text = fill(CODEX_ROLLOUT, HOME, PROJECT);
+    let d = codex::parse(Cursor::new(text), CODEX_ID).unwrap();
+
+    assert_eq!(d.harness, Harness::Codex);
+    assert_eq!(d.launch_dir, Some(PathBuf::from(PROJECT)));
+    assert_eq!(d.harness_version.as_deref(), Some("0.180.0"));
+    assert_eq!(d.model.as_deref(), Some("gpt-6-codex")); // thread settings override the turn context
+    assert_eq!(d.context_tokens, Some(64_500)); // cached input is already inside input_tokens
+    assert_eq!(d.context_limit, Some(272_000));
+    let rl = d.rate_limit.as_ref().unwrap();
+    assert_eq!(
+        (rl.used_percent, rl.resets_at, rl.reached),
+        (83.0, Some(1_796_900_000), false)
+    );
+    assert_eq!(rl.plan.as_deref(), Some("plus"));
+
+    // Typed messages only: the environment block and response_item copies are skipped.
+    let users: Vec<&str> = d.user_messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        users,
+        vec![
+            "Add rate limiting to the /upload endpoint in the API, 10 requests per minute per user, and add tests.",
+            "thanks",
+            "Also share the limiter config with the design-tokens package.",
+        ]
+    );
+
+    // Relative paths join the launch folder; the declined patch is left out.
+    let edits: Vec<String> = d
+        .edits
+        .iter()
+        .map(|e| e.path.display().to_string())
+        .collect();
+    assert_eq!(
+        edits,
+        vec![
+            format!("{PROJECT}/src/upload.rs"),
+            format!("{PROJECT}/src/limiter.rs"),
+            // Paths within one change come back sorted.
+            format!("{HOME}/Documents/Codex/2026-12-03/probe-x1/probe.rs"),
+            format!("{HOME}/code/design-tokens/limits.json"),
+        ]
+    );
+
+    let cmds: Vec<(&str, bool, Option<i32>, &str)> = d
+        .commands
+        .iter()
+        .map(|c| (c.cmd.as_str(), c.error, c.exit_code, c.output_tail.as_str()))
+        .collect();
+    assert_eq!(
+        cmds,
+        vec![
+            ("cargo test upload", true, Some(101), "running 3 tests ⏎ test upload::limits ... FAILED ⏎ test result: FAILED. 2 passed; 1 failed"),
+            ("rm -rf target", true, None, "(declined)"),
+            ("OPENAI_API_KEY=sk-fixturefixturefixture1234 cargo test", false, Some(0), "running 4 tests ⏎ test result: ok. 4 passed; 0 failed"),
+        ]
+    );
+
+    assert_eq!(
+        d.last_agent_message.as_deref(),
+        Some("Uploads are now limited to 10 per minute per user, and the limit lives in design-tokens/limits.json. All 4 tests pass.")
+    );
+    assert_eq!(d.harness_summary.len(), 1);
+    assert!(d.harness_summary[0].starts_with("Summary: rate limiter added"));
+    assert_eq!(
+        d.parser_warnings,
+        vec![
+            "unknown item type `BrandNewItem`".to_string(),
+            "1 malformed line(s) skipped".to_string(),
+        ]
+    );
+    let all = serde_json::to_string(&d).unwrap();
+    assert!(!all.contains("must not appear"), "{all}");
+}
+
+#[test]
+fn codex_discovery_titles_and_touches() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let project = home.join("code/api");
+    let other = home.join("code/other");
+    fs::create_dir_all(&project).unwrap();
+    let day = home.join(".codex/sessions/2026/12/03");
+    fs::create_dir_all(&day).unwrap();
+    let rollout = fill(
+        CODEX_ROLLOUT,
+        &home.display().to_string(),
+        &project.display().to_string(),
+    );
+    fs::write(
+        day.join(format!("rollout-2026-12-03T10-00-00-{CODEX_ID}.jsonl")),
+        rollout,
+    )
+    .unwrap();
+    fs::write(home.join(".codex/session_index.jsonl"), CODEX_INDEX).unwrap();
+    // Not a rollout, and a file outside the date folders' depth: both ignored.
+    fs::write(day.join("notes.jsonl"), "{}").unwrap();
+    let deep = day.join("extra/deeper");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join(format!("rollout-x-{CODEX_ID}.jsonl")), "{}").unwrap();
+
+    let adapter = CodexAdapter;
+    let found = adapter
+        .discover(&home, SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let s = &found[0];
+    assert_eq!(s.id, CODEX_ID);
+    assert_eq!(s.title.as_deref(), Some("Rate limit uploads")); // the later rename wins
+    assert_eq!(s.hint_dir.as_deref(), Some(project.as_path()));
+    assert!(adapter.touches(s, &project));
+    assert!(adapter.touches(s, &home.join("code/design-tokens"))); // via an edit
+    assert!(!adapter.touches(s, &other));
+
+    let d = adapter.digest(s).unwrap();
+    assert_eq!(d.title.as_deref(), Some("Rate limit uploads"));
+
+    // Older sessions are outside the lookback window.
+    assert!(adapter
+        .discover(&home, SystemTime::now() + Duration::from_secs(60))
+        .unwrap()
+        .is_empty());
+}
+
+/// Opt-in check against a real Codex rollout file (read-only):
+/// `SAMEKIT_REAL_CODEX_SESSION=~/.codex/sessions/.../rollout-....jsonl cargo test real_codex -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_codex_session_smoke() {
+    let Ok(path) = std::env::var("SAMEKIT_REAL_CODEX_SESSION") else {
+        eprintln!("set SAMEKIT_REAL_CODEX_SESSION to a rollout-*.jsonl file");
+        return;
+    };
+    let file = fs::File::open(&path).unwrap();
+    let started = std::time::Instant::now();
+    let d = codex::parse(std::io::BufReader::new(file), "real").unwrap();
+    eprintln!(
+        "parsed in {:?}: model={:?} ctx={:?}/{:?} rate={:?} users={} edits={} commands={} failed={} final={} warnings={:?}",
+        started.elapsed(),
+        d.model,
+        d.context_tokens,
+        d.context_limit,
+        d.rate_limit.as_ref().map(|r| (r.used_percent, r.plan.clone())),
+        d.user_messages.len(),
+        d.edits.len(),
+        d.commands.len(),
+        d.commands.iter().filter(|c| c.error).count(),
+        d.last_agent_message.is_some(),
+        d.parser_warnings
     );
 }
 

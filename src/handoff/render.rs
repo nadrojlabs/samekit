@@ -33,6 +33,9 @@ pub struct RenderInput<'a> {
     pub scratch: &'a Scratch,
     /// An existing hand-written `HANDOFF.md` in the project, if any.
     pub existing_handoff: Option<&'a Path>,
+    /// Where the project lived when the session ran, if it has moved since. The session's
+    /// edits are already mapped to the current folder.
+    pub moved_from: Option<&'a Path>,
     pub generated_at: SystemTime,
 }
 
@@ -145,7 +148,14 @@ pub fn markdown(input: &RenderInput, redactor: &Redactor) -> String {
             input.fallback_reason.unwrap_or("no harness session found")
         )),
     }
-    header.push(format!("- **Project:** `{}`", tilde(root, home)));
+    match input.moved_from {
+        Some(old) => header.push(format!(
+            "- **Project:** `{}` (moved from `{}`; paths below use the new folder)",
+            tilde(root, home),
+            tilde(old, home)
+        )),
+        None => header.push(format!("- **Project:** `{}`", tilde(root, home))),
+    }
     if !project.also_touched.is_empty() {
         let others: Vec<String> = project
             .also_touched
@@ -722,6 +732,7 @@ mod tests {
             home,
             scratch: &scratch,
             existing_handoff: None,
+            moved_from: None,
             generated_at: UNIX_EPOCH,
         };
         let redactor = Redactor::new(Vec::new());
@@ -778,6 +789,7 @@ mod tests {
             home,
             scratch: &scratch,
             existing_handoff: None,
+            moved_from: None,
             generated_at: UNIX_EPOCH,
         };
         let full = markdown(&input, &Redactor::new(Vec::new()));

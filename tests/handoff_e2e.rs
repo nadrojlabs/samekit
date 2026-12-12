@@ -2,7 +2,7 @@
 
 use regex::Regex;
 use samekit::handoff::output::Clipboard;
-use samekit::handoff::{build_handoff, HandoffOptions};
+use samekit::handoff::{build_handoff, HandoffOptions, Selection};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,6 +75,7 @@ fn options(cwd: PathBuf, home: &Path) -> HandoffOptions {
         clipboard: false,
         known_secrets: vec!["keychain-value-123".to_string()],
         harnesses: Vec::new(),
+        select: Selection::default(),
     }
 }
 

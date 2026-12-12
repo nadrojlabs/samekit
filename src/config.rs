@@ -19,6 +19,10 @@ pub struct MachineConfig {
     pub ignored_items: Vec<String>,
     #[serde(default = "default_local_only_profiles")]
     pub local_only_profiles: Vec<String>,
+    /// Harnesses whose sessions `samekit handoff` reads. Separate from `enabled_harnesses`,
+    /// which is about sync. Empty means every harness with sessions on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoff_harnesses: Vec<Harness>,
 }
 
 fn default_true() -> bool {
@@ -49,6 +53,7 @@ impl Default for MachineConfig {
             auto_push: true,
             ignored_items: Vec::new(),
             local_only_profiles: default_local_only_profiles(),
+            handoff_harnesses: Vec::new(),
         }
     }
 }

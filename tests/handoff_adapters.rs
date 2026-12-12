@@ -4,6 +4,7 @@
 use samekit::handoff::adapters::antigravity::{self, AntigravityAdapter};
 use samekit::handoff::adapters::claude::{self, ClaudeAdapter};
 use samekit::handoff::adapters::codex::{self, CodexAdapter};
+use samekit::handoff::adapters::grok::GrokAdapter;
 use samekit::handoff::adapters::SessionAdapter;
 use samekit::handoff::digest::SessionRef;
 use samekit::model::Harness;
@@ -12,6 +13,8 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
+
+mod common;
 
 const CLAUDE_SAMPLE: &str = include_str!("fixtures/handoff/claude/session.jsonl");
 const HOME: &str = "/Users/test";
@@ -513,6 +516,172 @@ fn real_codex_session_smoke() {
         d.last_agent_message.is_some(),
         d.parser_warnings
     );
+}
+
+const GROK_STATE: &str = include_str!("fixtures/handoff/grok/state.json");
+const GROK_ID: &str = "c0c0c0c0-1111-4222-8333-444444444444";
+
+#[test]
+fn grok_database_discovery_and_digest() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let project = home.join("code/web");
+    fs::create_dir_all(&project).unwrap();
+    let db = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
+    common::write_grok_db(
+        &db,
+        &fill(
+            GROK_STATE,
+            &home.display().to_string(),
+            &project.display().to_string(),
+        ),
+    );
+
+    let adapter = GrokAdapter;
+    let mut found = adapter
+        .discover(&home, SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    // Subagent, archived, draft and out-of-window chats are skipped; a chat without a folder stays.
+    let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec![GROK_ID, "f3f3f3f3-1111-4222-8333-444444444444"]);
+    let s = &found[0];
+    assert_eq!(s.harness, Harness::Cursor);
+    assert_eq!(s.title.as_deref(), Some("Fix flaky upload test"));
+    assert_eq!(s.hint_dir.as_deref(), Some(project.as_path()));
+    assert_eq!(s.path, db);
+
+    assert!(adapter.touches(s, &project));
+    assert!(adapter.touches(s, &home.join("code/shared-config"))); // via a message in this chat
+    assert!(!adapter.touches(s, &home.join("code/other")));
+    assert!(!adapter.touches(&found[1], &project)); // no folder, no messages
+
+    let d = adapter.digest(s).unwrap();
+    assert_eq!(d.title.as_deref(), Some("Fix flaky upload test"));
+    assert_eq!(d.launch_dir.as_deref(), Some(project.as_path()));
+    assert_eq!(d.model.as_deref(), Some("grok-4.7-fast")); // the latest message's model, not "default"
+    assert_eq!(
+        (d.context_tokens, d.context_limit),
+        (Some(97_800), Some(256_000))
+    );
+
+    // Messages in time order, though stored by bubble id; the other chat's bubble stays out.
+    let users: Vec<&str> = d.user_messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        users,
+        vec![
+            "The upload test in tests/upload.test.ts fails about one run in five. Find the race and fix it without adding sleeps.",
+            "ok",
+            "Also bump the retry constant in the shared config package.",
+        ]
+    );
+
+    // Relative paths join the workspace folder.
+    let edits: Vec<PathBuf> = d.edits.iter().map(|e| e.path.clone()).collect();
+    assert_eq!(
+        edits,
+        vec![
+            project.join("src/upload.ts"),
+            project.join("tests/upload.test.ts"),
+            home.join("code/shared-config/retry.json"),
+        ]
+    );
+
+    let cmds: Vec<(&str, bool, Option<i32>, &str, bool)> = d
+        .commands
+        .iter()
+        .map(|c| {
+            (
+                c.cmd.as_str(),
+                c.error,
+                c.exit_code,
+                c.output_tail.as_str(),
+                c.no_result,
+            )
+        })
+        .collect();
+    assert_eq!(
+        cmds,
+        vec![
+            (
+                "npm test -- upload",
+                true,
+                Some(1),
+                "FAIL tests/upload.test.ts ⏎ ● resolves after retry ⏎ Tests: 1 failed, 4 passed",
+                false
+            ),
+            ("git push --force", true, None, "(declined)", false),
+            (
+                "GITHUB_TOKEN=ghp_fixturefixturefixturefixture1234 npm test",
+                false,
+                Some(0),
+                "Tests: 5 passed",
+                false
+            ),
+            ("npm run e2e", false, None, "", true),
+        ]
+    );
+    assert_eq!(
+        d.last_agent_message.as_deref(),
+        Some("The race was the retry timer resolving before the upload promise. Uploads now await the retry, and all 5 tests pass.")
+    );
+    assert_eq!(
+        d.parser_warnings,
+        vec![
+            "unknown tool `brand_new_tool`".to_string(),
+            "1 malformed message(s) skipped".to_string(),
+        ]
+    );
+    let all = serde_json::to_string(&d).unwrap();
+    assert!(!all.contains("must not appear"), "{all}");
+}
+
+#[test]
+fn grok_without_a_database_finds_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let found = GrokAdapter
+        .discover(tmp.path(), SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert!(found.is_empty());
+}
+
+/// Opt-in check against the real Grok Build database (read-only):
+/// `SAMEKIT_REAL_GROK_HOME=$HOME cargo test real_grok -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_grok_database_smoke() {
+    let Ok(home) = std::env::var("SAMEKIT_REAL_GROK_HOME") else {
+        eprintln!("set SAMEKIT_REAL_GROK_HOME to the home folder holding the Grok Build database");
+        return;
+    };
+    let started = std::time::Instant::now();
+    let found = GrokAdapter
+        .discover(Path::new(&home), SystemTime::UNIX_EPOCH)
+        .unwrap();
+    eprintln!(
+        "discovered {} chat(s) in {:?}",
+        found.len(),
+        started.elapsed()
+    );
+    for s in &found {
+        let started = std::time::Instant::now();
+        let d = GrokAdapter.digest(s).unwrap();
+        eprintln!(
+            "  {} parsed in {:?}: model={:?} ctx={:?}/{:?} folder={} users={} edits={} commands={} failed={} final={} warnings={:?}",
+            &s.id[..8.min(s.id.len())],
+            started.elapsed(),
+            d.model,
+            d.context_tokens,
+            d.context_limit,
+            s.hint_dir.is_some(),
+            d.user_messages.len(),
+            d.edits.len(),
+            d.commands.len(),
+            d.commands.iter().filter(|c| c.error).count(),
+            d.last_agent_message.is_some(),
+            d.parser_warnings
+        );
+    }
 }
 
 /// Opt-in check against a real Antigravity conversation folder (read-only):

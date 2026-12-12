@@ -5,6 +5,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod grok;
 
 use super::digest::{SessionDigest, SessionRef};
 use crate::model::Harness;
@@ -35,6 +36,7 @@ pub fn registry(enabled: &[Harness]) -> Vec<Box<dyn SessionAdapter>> {
         Box::new(claude::ClaudeAdapter),
         Box::new(antigravity::AntigravityAdapter),
         Box::new(codex::CodexAdapter),
+        Box::new(grok::GrokAdapter),
     ];
     all.into_iter()
         .filter(|a| enabled.is_empty() || enabled.contains(&a.harness()))

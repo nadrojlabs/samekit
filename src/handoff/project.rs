@@ -252,7 +252,7 @@ pub fn relocation_parents(home: &Path) -> Vec<PathBuf> {
 
 /// Where a project folder that no longer exists most likely moved to, so the menu bar can
 /// still hand it off. Looks for the folder's trailing path (longest first, e.g.
-/// `AI Agent Projects/app`, then `app`) under each of `parents`. A match counts only when it
+/// `Projects/app`, then `app`) under each of `parents`. A match counts only when it
 /// is the one folder found at that length; ambiguous moves stay unresolved.
 pub fn find_moved(old: &Path, home: &Path, parents: &[PathBuf]) -> Option<PathBuf> {
     if old.exists() {
@@ -432,17 +432,17 @@ mod tests {
     fn finds_where_a_missing_project_moved() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
-        let new = home.join("Developer/AI Agent Projects/voice-app");
+        let new = home.join("Developer/Projects/app");
         fs::create_dir_all(new.join(".git")).unwrap();
-        fs::create_dir_all(home.join("Developer/AI Agent Projects/other")).unwrap();
+        fs::create_dir_all(home.join("Developer/Projects/other")).unwrap();
         let parents = relocation_parents(&home);
-        let old = home.join("Documents/AI Agent Projects/voice-app");
+        let old = home.join("Documents/Projects/app");
         assert_eq!(find_moved(&old, &home, &parents), Some(new.clone()));
         // The parent folder itself moved too.
-        let old_parent = home.join("Documents/AI Agent Projects");
+        let old_parent = home.join("Documents/Projects");
         assert_eq!(
             find_moved(&old_parent, &home, &parents),
-            Some(home.join("Developer/AI Agent Projects"))
+            Some(home.join("Developer/Projects"))
         );
         // A folder that still exists isn't "moved".
         assert_eq!(find_moved(&new, &home, &parents), None);

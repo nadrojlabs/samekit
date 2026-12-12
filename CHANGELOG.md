@@ -2,6 +2,16 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## 0.2.1
+
+### Added
+
+- **Update notice in the menu bar app.** Once a day, the app checks GitHub for a newer release. When one exists, a card shows the new version with an **Update** button. For Homebrew installs, Update runs `brew upgrade --cask samekit`, which closes the app and reopens the new version. Other installs get a **Download** button that opens the release page. Versions before 0.2.1 don't have this, so update once by hand with `brew upgrade --cask samekit` or the install script.
+
+### Fixed
+
+- The background `samekit watch` process no longer outlives the menu bar app. The app stops it on quit, and the watch also exits by itself when the app that started it is gone, such as after a force quit. Before, an upgrade could leave the old version's watch running next to the new one.
+
 ## 0.2.0
 
 ### Added

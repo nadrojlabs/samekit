@@ -35,6 +35,9 @@ final class AppState: ObservableObject {
     @Published var lastHandoff: HandoffConfirmation?
     /// The session whose button shows "Copied ✓" for a few seconds.
     @Published var recentlyCopied: String?
+    /// A newer release than this app, from the daily check.
+    @Published var availableUpdate: AvailableUpdate?
+    @Published var isUpdating = false
 
     /// Harnesses with a session reader, in menu order.
     static let handoffHarnessOptions: [(id: String, name: String)] = [
@@ -46,6 +49,7 @@ final class AppState: ObservableObject {
 
     private let bridge = EngineBridge()
     private var warningTimer: Timer?
+    private var updateTimer: Timer?
 
     init() {
         let saved = UserDefaults.standard.object(forKey: "samekit.autoSync") as? Bool
@@ -57,6 +61,23 @@ final class AppState: ObservableObject {
                 self.startBackgroundWatcher()
             }
             await self.refreshHandoffWarnings()
+            await self.checkForUpdate()
+        }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.checkForUpdate()
+            }
+        }
+        // Stop the background watch when the app quits, so it doesn't outlive the app.
+        // (`samekit watch` also exits by itself once the app is gone, for force quits.)
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.bridge.stopWatcher()
+            }
         }
         // Harness logs change without a sync event, so warnings are checked on their own timer.
         warningTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
@@ -632,6 +653,67 @@ final class AppState: ObservableObject {
     func revealHandoffFile() {
         guard let path = lastHandoff?.handoffPath else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    // MARK: - Updates
+
+    var updateInstallsWithHomebrew: Bool {
+        UpdateChecker.homebrewExecutable != nil
+    }
+
+    func checkForUpdate() async {
+        // No network or a GitHub hiccup just means no card this time.
+        if let update = try? await UpdateChecker.fetchUpdate() {
+            availableUpdate = update
+        }
+    }
+
+    /// Homebrew installs upgrade in place: Homebrew quits this app, replaces it and opens the new
+    /// one. Other installs open the release page to download it.
+    func installUpdate() {
+        guard let update = availableUpdate else { return }
+        guard let brew = UpdateChecker.homebrewExecutable else {
+            NSWorkspace.shared.open(update.releaseURL)
+            return
+        }
+        let logURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".samekit/update.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: brew)
+        process.arguments = ["upgrade", "--cask", UpdateChecker.homebrewCask]
+        var env = ProcessInfo.processInfo.environment
+        let brewBin = (brew as NSString).deletingLastPathComponent
+        env["PATH"] = "\(brewBin):/usr/bin:/bin:/usr/sbin:/sbin"
+        env["HOMEBREW_NO_ENV_HINTS"] = "1"
+        process.environment = env
+        // Output goes to a file, not a pipe: Homebrew quits this app mid-upgrade, and a pipe with
+        // no reader would kill brew.
+        if let log = try? FileHandle(forWritingTo: logURL) {
+            process.standardOutput = log
+            process.standardError = log
+        }
+        process.terminationHandler = { [weak self] proc in
+            let status = proc.terminationStatus
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isUpdating = false
+                if status != 0 {
+                    self.errorMessage = "The update didn't finish. Run `brew upgrade --cask samekit` in Terminal, or see ~/.samekit/update.log."
+                } else {
+                    // A real upgrade quits this app before brew exits, so still being here means
+                    // Homebrew had nothing newer yet (the tap can lag the GitHub release).
+                    self.lastActionNote = "Homebrew doesn't have SameKit \(update.version) yet. Try again later."
+                }
+            }
+        }
+        do {
+            try process.run()
+            isUpdating = true
+            errorMessage = nil
+        } catch {
+            errorMessage = "Couldn't start Homebrew: \(error.localizedDescription)"
+        }
     }
 
     func openStoreInFinder() {

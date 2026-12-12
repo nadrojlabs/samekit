@@ -69,6 +69,10 @@ struct PopoverView: View {
                     errorBanner(err)
                 }
 
+                if let update = appState.availableUpdate {
+                    updateCard(update)
+                }
+
                 if appState.attentionCount > 0 {
                     attentionSection(status: status)
                     Divider()
@@ -137,7 +141,7 @@ struct PopoverView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.1"
         return "v\(ver)"
     }
 
@@ -765,6 +769,63 @@ struct PopoverView: View {
         if appState.handoffInProgress == sessionId { return "Writing…" }
         if appState.recentlyCopied == sessionId { return "Copied ✓" }
         return "Hand off"
+    }
+
+    private func updateCard(_ update: AvailableUpdate) -> some View {
+        let blue = Color.accentColor
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(blue)
+                .font(.system(size: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("SameKit \(update.version) is available")
+                    .font(.system(size: 12, weight: .semibold))
+                if appState.isUpdating {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Updating… SameKit will close and reopen.")
+                            .font(.caption)
+                    }
+                } else {
+                    Text("You have \(UpdateChecker.currentVersion).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Button(appState.updateInstallsWithHomebrew ? "Update" : "Download") {
+                            appState.installUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help(appState.updateInstallsWithHomebrew
+                              ? "Update with Homebrew, then reopen SameKit"
+                              : "Open the release page to download it")
+                        Button("What's new") {
+                            NSWorkspace.shared.open(update.releaseURL)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            Spacer()
+            if !appState.isUpdating {
+                Button {
+                    appState.availableUpdate = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Later")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(blue.opacity(0.35), lineWidth: 1))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private func handoffBanner(_ handoff: HandoffConfirmation) -> some View {

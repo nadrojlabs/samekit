@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
 
+mod common;
+
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .args([
@@ -337,6 +339,36 @@ fn codex_session_handoff_matches_golden() {
     let got = normalize(&report.markdown, tmp.path());
     let golden =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff/codex/expected.md");
+    if std::env::var_os("SAMEKIT_UPDATE_GOLDEN").is_some() {
+        fs::write(&golden, &got).unwrap();
+    }
+    assert_eq!(got, fs::read_to_string(&golden).unwrap());
+}
+
+/// A Grok Build chat opened on the repo becomes a full handoff, read from a SQLite database
+/// built from `tests/fixtures/handoff/grok/state.json`. Compared with
+/// `tests/fixtures/handoff/grok/expected.md` (`SAMEKIT_UPDATE_GOLDEN=1` rewrites it).
+#[test]
+fn grok_session_handoff_matches_golden() {
+    let (tmp, home, repo) = setup();
+    fs::create_dir_all(home.join("code/shared-config/.git")).unwrap();
+    let state = include_str!("fixtures/handoff/grok/state.json")
+        .replace("{{HOME}}", &home.display().to_string())
+        .replace("{{PROJECT}}", &repo.display().to_string());
+    common::write_grok_db(
+        &home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb"),
+        &state,
+    );
+
+    let report = build_handoff(&options(repo.clone(), &home)).unwrap();
+    let session = report.session.as_ref().expect("session found");
+    assert_eq!(session.harness, "cursor");
+    assert_eq!(report.also_touched, vec![home.join("code/shared-config")]);
+    assert!(!report.markdown.contains("ghp_fixture"));
+
+    let got = normalize(&report.markdown, tmp.path());
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff/grok/expected.md");
     if std::env::var_os("SAMEKIT_UPDATE_GOLDEN").is_some() {
         fs::write(&golden, &got).unwrap();
     }

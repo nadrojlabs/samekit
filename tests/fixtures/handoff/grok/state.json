@@ -1,0 +1,137 @@
+{
+ "composerHeaders": [
+  {
+   "composerId": "c0c0c0c0-1111-4222-8333-444444444444",
+   "workspaceId": "abc123",
+   "lastUpdatedAt": "{{NOW_MS}}",
+   "isArchived": 0,
+   "isSubagent": 0,
+   "value": {
+    "composerId": "c0c0c0c0-1111-4222-8333-444444444444",
+    "name": "Fix flaky upload test",
+    "isDraft": false,
+    "workspaceIdentifier": {
+     "id": "abc123",
+     "uri": {
+      "$mid": 1,
+      "fsPath": "{{PROJECT}}",
+      "external": "file://{{PROJECT}}",
+      "path": "{{PROJECT}}",
+      "scheme": "file"
+     }
+    },
+    "contextUsagePercent": 38.2
+   }
+  },
+  {
+   "composerId": "d1d1d1d1-1111-4222-8333-444444444444",
+   "workspaceId": "abc123",
+   "lastUpdatedAt": "{{NOW_MS}}",
+   "isArchived": 0,
+   "isSubagent": 1,
+   "value": {
+    "name": "subagent",
+    "isDraft": false,
+    "workspaceIdentifier": {
+     "id": "abc123",
+     "uri": {
+      "$mid": 1,
+      "fsPath": "{{PROJECT}}",
+      "external": "file://{{PROJECT}}",
+      "path": "{{PROJECT}}",
+      "scheme": "file"
+     }
+    }
+   }
+  },
+  {
+   "composerId": "e2e2e2e2-1111-4222-8333-444444444444",
+   "workspaceId": "abc123",
+   "lastUpdatedAt": "{{NOW_MS}}",
+   "isArchived": 1,
+   "isSubagent": 0,
+   "value": {
+    "name": "archived",
+    "isDraft": false,
+    "workspaceIdentifier": {
+     "id": "abc123",
+     "uri": {
+      "$mid": 1,
+      "fsPath": "{{PROJECT}}",
+      "external": "file://{{PROJECT}}",
+      "path": "{{PROJECT}}",
+      "scheme": "file"
+     }
+    }
+   }
+  },
+  {
+   "composerId": "empty-draft",
+   "workspaceId": "empty-window",
+   "lastUpdatedAt": "{{NOW_MS}}",
+   "isArchived": null,
+   "isSubagent": null,
+   "value": {
+    "isDraft": true,
+    "workspaceIdentifier": {
+     "id": "empty-window"
+    }
+   }
+  },
+  {
+   "composerId": "f3f3f3f3-1111-4222-8333-444444444444",
+   "workspaceId": "empty-window",
+   "lastUpdatedAt": "{{NOW_MS}}",
+   "isArchived": 0,
+   "isSubagent": 0,
+   "value": {
+    "name": "No folder chat",
+    "isDraft": false,
+    "workspaceIdentifier": {
+     "id": "empty-window"
+    }
+   }
+  },
+  {
+   "composerId": "a4a4a4a4-1111-4222-8333-444444444444",
+   "workspaceId": "abc123",
+   "lastUpdatedAt": 1000,
+   "isArchived": 0,
+   "isSubagent": 0,
+   "value": {
+    "name": "Old chat",
+    "isDraft": false,
+    "workspaceIdentifier": {
+     "id": "abc123",
+     "uri": {
+      "$mid": 1,
+      "fsPath": "{{PROJECT}}",
+      "external": "file://{{PROJECT}}",
+      "path": "{{PROJECT}}",
+      "scheme": "file"
+     }
+    }
+   }
+  }
+ ],
+ "cursorDiskKV": {
+  "composerData:c0c0c0c0-1111-4222-8333-444444444444": "{\"composerId\": \"c0c0c0c0-1111-4222-8333-444444444444\", \"contextTokensUsed\": 97800, \"contextTokenLimit\": 256000, \"modelConfig\": {\"modelName\": \"default\", \"maxMode\": false}, \"conversationState\": \"~opaqueBase64ThatMustNotAppear\"}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:01aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 1, \"bubbleId\": \"01aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:00:00.000Z\", \"text\": \"The upload test in tests/upload.test.ts fails about one run in five. Find the race and fix it without adding sleeps.\", \"modelInfo\": {\"modelName\": \"grok-4.7\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:02aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"02aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:01:00.000Z\", \"text\": \"\", \"thinking\": {\"text\": \"hidden reasoning that must not appear\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:03aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"03aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:02:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"read_file_v2\", \"status\": \"completed\", \"params\": \"{\\\"targetFile\\\": \\\"{{PROJECT}}/tests/upload.test.ts\\\"}\", \"result\": \"{\\\"totalLinesInFile\\\": 80}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:04aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"04aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:03:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"run_terminal_command_v2\", \"status\": \"completed\", \"params\": \"{\\\"command\\\": \\\"npm test -- upload\\\", \\\"cwd\\\": \\\"{{PROJECT}}\\\"}\", \"result\": \"{\\\"output\\\": \\\"PASS 4\\\\nFAIL tests/upload.test.ts\\\\n  \\\\u25cf resolves after retry\\\\nTests: 1 failed, 4 passed\\\\n\\\", \\\"rejected\\\": false, \\\"exitCode\\\": 1}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:05aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"05aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:04:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"edit_file_v2\", \"status\": \"completed\", \"params\": \"{\\\"relativeWorkspacePath\\\": \\\"{{PROJECT}}/src/upload.ts\\\"}\", \"result\": \"{\\\"beforeContentId\\\": \\\"x\\\", \\\"afterContentId\\\": \\\"y\\\"}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:06aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"06aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:05:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"search_replace\", \"status\": \"completed\", \"params\": \"{\\\"file_path\\\": \\\"tests/upload.test.ts\\\"}\", \"result\": \"{}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:07aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"07aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:06:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"run_terminal_command_v2\", \"status\": \"completed\", \"params\": \"{\\\"command\\\": \\\"git push --force\\\"}\", \"result\": \"{\\\"output\\\": \\\"\\\", \\\"rejected\\\": true}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:08aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 1, \"bubbleId\": \"08aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:07:00.000Z\", \"text\": \"ok\"}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:09aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 1, \"bubbleId\": \"09aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:08:00.000Z\", \"text\": \"Also bump the retry constant in the shared config package.\", \"modelInfo\": {\"modelName\": \"grok-4.7-fast\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:10aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"10aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:09:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"edit_file_v2\", \"status\": \"completed\", \"params\": \"{\\\"relativeWorkspacePath\\\": \\\"{{HOME}}/code/shared-config/retry.json\\\"}\", \"result\": \"{}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:11aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"11aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:10:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"brand_new_tool\", \"status\": \"completed\", \"params\": \"{}\", \"result\": \"{}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:12aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"12aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:11:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"mcp-github-create_issue\", \"status\": \"error\", \"params\": \"{}\", \"result\": null, \"error\": {\"clientVisibleErrorMessage\": \"x\"}}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:13aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"13aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:12:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"run_terminal_command_v2\", \"status\": \"completed\", \"params\": \"{\\\"command\\\": \\\"GITHUB_TOKEN=ghp_fixturefixturefixturefixture1234 npm test\\\"}\", \"result\": \"{\\\"output\\\": \\\"Tests: 5 passed\\\\n\\\", \\\"rejected\\\": false, \\\"exitCode\\\": 0}\"}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:14aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"14aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:13:00.000Z\", \"text\": \"\", \"toolFormerData\": {\"tool\": 1, \"toolCallId\": \"call-1\", \"name\": \"run_terminal_command_v2\", \"status\": \"running\", \"params\": \"{\\\"command\\\": \\\"npm run e2e\\\"}\", \"result\": null}}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:15aaaaaa-0000-4000-8000-000000000000": "{\"_v\": 3, \"type\": 2, \"bubbleId\": \"15aaaaaa-0000-4000-8000-000000000000\", \"createdAt\": \"2026-12-04T09:14:00.000Z\", \"text\": \"The race was the retry timer resolving before the upload promise. Uploads now await the retry, and all 5 tests pass.\"}",
+  "bubbleId:c0c0c0c0-1111-4222-8333-444444444444:zz-malformed": "{not valid json",
+  "bubbleId:c0c0c0c0-1111-4222-8333-4444444444445:x": "{\"type\": 1, \"text\": \"Other chat that must not appear\", \"createdAt\": \"2026-12-04T09:00:00.000Z\"}"
+ }
+}

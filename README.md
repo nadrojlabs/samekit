@@ -17,6 +17,8 @@ Most developers bounce between Antigravity, Claude Code, Grok Build (formerly Cu
 
 `samekit` is a single-binary cross-platform Rust sync engine (macOS, Linux, and Windows) with an optional 3.7 MB native SwiftUI macOS menu bar app (`SameKit.app`). It gives you true two-way sync across all five harnesses, strict **local-only work and personal profile isolation by default**, **one-command private GitHub setup (`samekit connect`)**, **automatic Keychain secret extraction**, and **smart 401 OAuth probing**.
 
+When one harness runs out of tokens or hits a rate limit, **`samekit handoff`** passes the task to another. It builds the handoff from the session logs the harnesses already keep on your machine plus git, with no LLM and no tokens spent.
+
 ## What It Syncs
 
 | Harness | Skills | Global Rules | MCP Config | Notes |
@@ -38,6 +40,7 @@ No fragile symlinks. All non-SameKit notes, settings, and comments stay untouche
 - **Automatic Keychain secret extraction & portable paths**: API keys and Bearer tokens are extracted into your local secret store (macOS Keychain `dev.samekit.secrets`, or a `chmod 0600` local store on Linux and Windows) and written as `${secret:NAME}` placeholders in Git. Local home paths normalize to `~/` across different OS usernames.
 - **Smart 401 OAuth probing**: Loopback MCP servers (`localhost`, `127.0.0.1`, `::1`) and public HTTP endpoints returning `2xx` sync silently. Only remote OAuth-gated servers returning `401` (such as Atlassian or Linear) raise a sign-in card with a harness-aware **Sign In** or **Open App** action.
 - **Two-way 3-way hash sync & conflict resolution**: Tracks SHA256 baselines per harness in `state.json`. Edit a skill in Grok Build, Claude Code, or Antigravity and SameKit propagates it cleanly; divergent edits pause as an explicit conflict so you can pick the winner.
+- **Zero-token handoffs between harnesses (`samekit handoff`)**: Hit a limit in Claude Code? Hand the task to Codex CLI, Antigravity, or Grok Build in one command or one click. SameKit reads the session logs already on your machine, writes `.samekit/handoff.md`, and copies a resume prompt to paste into the next harness. Warns before a session's context or rate limit runs out. See [Hand Off Between Harnesses](#hand-off-between-harnesses).
 - **Per-harness toggles, bulk moves, and machine-local ignores**: Enable or pause individual harnesses per machine (`samekit harness set`), bulk-move entire categories (`samekit move-all skills shared`), filter imports (`samekit import --only mcps`), or leave specific items unmanaged (`samekit ignore add`).
 
 ## Install (1 command, automatic setup)
@@ -113,11 +116,55 @@ samekit connect
 
 Your work laptop only activates `shared,work`, so it pulls `shared`, keeps `work` strictly local, and never pulls `personal`.
 
+## Hand Off Between Harnesses
+
+When a harness hits its token or rate limit mid-task, run this in the project folder:
+
+```bash
+samekit handoff
+```
+
+SameKit finds the most recent session that worked on the project and writes `.samekit/handoff.md`, about 2.5k tokens. It contains:
+
+- the goal: your first request and your last message
+- the harness's own summary, when it wrote one
+- files edited, recent commands and their results
+- the agent's last message
+- recent commits and uncommitted changes
+
+It copies a short resume prompt to the clipboard. Open the next harness in the same folder and paste the prompt as your first message. The new agent reads the handoff, checks `git status`, and tells you where things stand before changing anything.
+
+Nothing leaves your machine, and no model is called. API keys and tokens in commands and messages are redacted, and files such as `.env` are listed without their contents. `.samekit/` is added to the repo's `.git/info/exclude`, so handoffs never get committed, and the previous handoff is kept as `.samekit/handoff.prev.md`.
+
+| Harness | Reads | Context window from |
+| :--- | :--- | :--- |
+| **Claude Code** | `~/.claude/projects/*/<session>.jsonl` | Model name and `~/.claude/settings.json` (estimated) |
+| **Antigravity** (app and IDE) | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/` | Model name (estimated) |
+| **Codex CLI** | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | The log (also records the rate limit) |
+| **Grok Build** | `state.vscdb` in Grok Build's `User/globalStorage` folder (opened read-only) | The log |
+
+Gemini CLI sessions aren't read yet. With no readable session, `samekit handoff` writes a git-only handoff.
+
+```bash
+samekit handoff --list                 # recent sessions across harnesses and projects
+samekit handoff --from codex           # only consider one harness
+samekit handoff --session a1b2c3d4     # an exact session, any age, even if the project moved folders
+samekit handoff --stdout               # print instead of writing the file
+samekit handoff --check                # confirm each harness's newest session still parses
+samekit handoff --warnings             # sessions near their context window or rate limit
+samekit harness handoff claude codex   # only hand off from these harnesses (separate from sync)
+samekit harness handoff --all          # back to every harness (the default)
+```
+
+When run inside Claude Code or Codex CLI, `samekit handoff` skips the session it's running in, so you get the previous harness's session rather than the current one.
+
+Warnings trigger at 85% of a session's context window and 80% of a Codex rate limit. To change them, set `handoff_context_warn_percent` and `handoff_rate_limit_warn_percent` in `~/.samekit/machine.toml`.
+
 ## Directory Layout (`~/.samekit/`)
 
 ```text
 ~/.samekit/
-├── machine.toml           # Local only: active profiles, harness toggles, ignored items, Git remote
+├── machine.toml           # Local only: active profiles, harness toggles, handoff settings, ignored items, Git remote
 ├── state.json             # Local only: 3-way SHA256 baselines per harness
 ├── backups/               # Automatic local snapshots before any harness config write
 ├── local-profiles/        # Never pushed to Git (syncs across all harnesses on this machine)
@@ -155,6 +202,9 @@ samekit resolve <skill|rule|mcp>:<name> --pick <store|antigravity|claude|grok|co
 samekit secret set <name> [value] | list | delete <name>
 samekit ignore add <skill|rule|mcp>:<name> | remove <item> | list
 samekit harness set <harnesses...> | auto
+samekit harness handoff [<harnesses...> | --all]
+samekit handoff [--stdout] [--no-clipboard] [--from <harness>] [--session <id>] [--json]
+samekit handoff --list [--limit 10] | --check | --warnings
 samekit ack-oauth <harness> <server>
 ```
 
@@ -174,6 +224,8 @@ Features in the menu bar popover:
 - **Connect Private Git Sync card**: auto-detects GitHub CLI login, offers 1-click **Connect `@user/samekit-store`**, **Sign in to GitHub** (`gh auth login`), or custom Git URL paste, and automatically prompts if you click `shared` before connecting Git
 - **Overview tab**: active profile checkboxes, clickable `Local` / `Git` storage badges per profile, `New items default to` safety guard, and per-harness checkboxes with live item counts
 - **Library tab**: pinned `All | Skills | Rules | MCPs` filters, bulk `All to shared / All to <local>` buttons, live search, one-click inline `shared | <local>` row toggles, and machine-local ignore/restore
+- **Hand off tab**: recent sessions across harnesses with one-click **Hand off** (writes `.samekit/handoff.md` and copies the resume prompt), a confirmation banner with **Show file**, and **Hand off from** checkboxes
+- **Limit warnings**: when a session nears its context window or a harness nears its rate limit, a card appears under **Needs attention** with a **Hand off** button, the menu bar icon shows a badge, and macOS sends a notification
 - **Needs attention cards**: conflict winner picker, inline Keychain `SecureField` entry for missing secrets, and harness-aware **Sign In** / **Open App** buttons with one-click dismiss
 
 ## Contributing

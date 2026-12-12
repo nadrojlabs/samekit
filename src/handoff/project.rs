@@ -36,6 +36,8 @@ impl Scratch {
             PathBuf::from("/private/tmp"),
             home.join(".gemini/antigravity/brain"),
             home.join(".claude/projects"),
+            // The Codex desktop app's throwaway per-chat workspaces: Documents/Codex/<date>/<slug>.
+            home.join("Documents/Codex"),
         ];
         // A home folder inside /tmp (sandboxes, CI) makes /tmp the user's real workspace.
         prefixes.retain(|p| !home.starts_with(p));
@@ -226,6 +228,7 @@ mod tests {
         let claude_scratch = home.join("Library/Application Support/Claude/scratchpad/x.py");
         assert!(scratch.is_scratch(&brain));
         assert!(scratch.is_scratch(&claude_scratch));
+        assert!(scratch.is_scratch(&home.join("Documents/Codex/2026-12-10/are-x20/hello.py")));
         assert!(!scratch.is_scratch(&home.join("Library/Application Support/Claude/config.json")));
 
         // /tmp is scratch, unless the home folder itself lives there.

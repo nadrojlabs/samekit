@@ -8,7 +8,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// About 2.5k tokens at ~4 characters per token.
 pub const MAX_CHARS: usize = 10_000;
@@ -184,8 +184,17 @@ pub fn markdown(input: &RenderInput, redactor: &Redactor) -> String {
                 .map(|p| format!(" of {p} plan"))
                 .unwrap_or_default();
             let reached = if rl.reached { " — limit reached" } else { "" };
+            let resets = rl
+                .resets_at
+                .map(|t| {
+                    format!(
+                        ", resets {}",
+                        format_utc(UNIX_EPOCH + Duration::from_secs(t))
+                    )
+                })
+                .unwrap_or_default();
             header.push(format!(
-                "- **Rate limit:** {:.0}% used{plan}{reached}",
+                "- **Rate limit:** {:.0}% used{plan}{reached}{resets}",
                 rl.used_percent
             ));
         }

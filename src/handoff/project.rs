@@ -1,0 +1,246 @@
+//! Works out which project a session was really about.
+//!
+//! The launch folder is often not the project: harnesses start in a parent folder, a scratch
+//! folder, or another repo entirely. So the most recent edits decide, weighted towards the end
+//! of the session, and the launch folder is only the fallback.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Files that mark a folder as a project root when it is not a git repo.
+const MARKERS: [&str; 7] = [
+    "package.json",
+    "pyproject.toml",
+    "Cargo.toml",
+    "go.mod",
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+];
+
+/// How many of the most recent edits take part in the vote.
+const RECENT_EDITS: usize = 15;
+
+/// Paths whose edits are noise for project inference (temp files, harness scratch areas).
+#[derive(Debug, Clone)]
+pub struct Scratch {
+    prefixes: Vec<PathBuf>,
+    claude_app_support: PathBuf,
+}
+
+impl Scratch {
+    pub fn for_home(home: &Path) -> Self {
+        Self {
+            prefixes: vec![
+                PathBuf::from("/tmp"),
+                PathBuf::from("/private/tmp"),
+                home.join(".gemini/antigravity/brain"),
+                home.join(".claude/projects"),
+            ],
+            claude_app_support: home.join("Library/Application Support/Claude"),
+        }
+    }
+
+    /// Same rules without `/tmp`, for tests whose temporary folders live there on Linux.
+    pub fn without_tmp(mut self) -> Self {
+        self.prefixes
+            .retain(|p| p != Path::new("/tmp") && p != Path::new("/private/tmp"));
+        self
+    }
+
+    pub fn is_scratch(&self, path: &Path) -> bool {
+        if self.prefixes.iter().any(|p| path.starts_with(p)) {
+            return true;
+        }
+        if let Ok(rest) = path.strip_prefix(&self.claude_app_support) {
+            if let Some(first) = rest.components().next() {
+                return first.as_os_str().to_string_lossy().starts_with("scratch");
+            }
+        }
+        false
+    }
+}
+
+/// Where the project root came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootSource {
+    /// Voted from the session's most recent edits.
+    Edits,
+    /// No usable edits, so the launch folder (or the current folder) decided.
+    LaunchDir,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectInference {
+    pub root: PathBuf,
+    /// Other project roots the session edited, most relevant first.
+    pub also_touched: Vec<PathBuf>,
+    pub source: RootSource,
+}
+
+/// Nearest folder at or above `path` that contains `.git` (a folder, or a file in worktrees).
+/// A git repo at `$HOME` itself (dotfiles) does not count as a project.
+pub fn git_root(path: &Path, home: &Path) -> Option<PathBuf> {
+    let start = start_dir(path);
+    start
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .filter(|d| *d != home)
+        .map(Path::to_path_buf)
+}
+
+/// Git root, or else the nearest folder with a marker file, stopping before `$HOME`.
+pub fn project_root(path: &Path, home: &Path) -> Option<PathBuf> {
+    if let Some(root) = git_root(path, home) {
+        return Some(root);
+    }
+    for dir in start_dir(path).ancestors() {
+        if dir == home || dir.parent().is_none() {
+            break;
+        }
+        if MARKERS.iter().any(|m| dir.join(m).is_file()) {
+            return Some(dir.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Edits are files, so start from the parent unless the path is already a folder.
+fn start_dir(path: &Path) -> &Path {
+    if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    }
+}
+
+/// Picks the project from `edits` (oldest first). Later edits weigh more, so a session that
+/// wandered into another repo at the end is attributed to where it ended up.
+pub fn infer(
+    edits: &[PathBuf],
+    launch_dir: Option<&Path>,
+    home: &Path,
+    scratch: &Scratch,
+) -> Option<ProjectInference> {
+    let real: Vec<&PathBuf> = edits.iter().filter(|p| !scratch.is_scratch(p)).collect();
+    let recent = &real[real.len().saturating_sub(RECENT_EDITS)..];
+
+    // root -> (score, index of its latest edit, used to break ties towards recency)
+    let mut scores: HashMap<PathBuf, (f64, usize)> = HashMap::new();
+    let n = recent.len() as f64;
+    for (i, path) in recent.iter().enumerate() {
+        if let Some(root) = project_root(path, home) {
+            let entry = scores.entry(root).or_insert((0.0, 0));
+            entry.0 += 1.0 + i as f64 / n;
+            entry.1 = i;
+        }
+    }
+
+    if !scores.is_empty() {
+        let mut ranked: Vec<(PathBuf, (f64, usize))> = scores.into_iter().collect();
+        ranked.sort_by(|a, b| {
+            b.1 .0
+                .partial_cmp(&a.1 .0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.1 .1.cmp(&a.1 .1))
+        });
+        let mut roots = ranked.into_iter().map(|(root, _)| root);
+        let root = roots.next()?;
+        return Some(ProjectInference {
+            root,
+            also_touched: roots.collect(),
+            source: RootSource::Edits,
+        });
+    }
+
+    let launch = launch_dir?;
+    Some(ProjectInference {
+        root: project_root(launch, home).unwrap_or_else(|| launch.to_path_buf()),
+        also_touched: Vec::new(),
+        source: RootSource::LaunchDir,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn layout() -> (TempDir, PathBuf) {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        for repo in ["code/alpha", "code/beta"] {
+            fs::create_dir_all(home.join(repo).join(".git")).unwrap();
+            fs::create_dir_all(home.join(repo).join("src")).unwrap();
+        }
+        fs::create_dir_all(home.join("notes/plain/sub")).unwrap();
+        fs::write(home.join("notes/plain/README.md"), "# notes\n").unwrap();
+        fs::create_dir_all(home.join("loose")).unwrap();
+        (tmp, home)
+    }
+
+    #[test]
+    fn git_root_wins_over_markers_and_ignores_home_repo() {
+        let (_tmp, home) = layout();
+        fs::create_dir_all(home.join(".git")).unwrap(); // dotfiles repo at $HOME
+        let file = home.join("code/alpha/src/main.rs");
+        assert_eq!(git_root(&file, &home), Some(home.join("code/alpha")));
+        assert_eq!(git_root(&home.join("loose/x.txt"), &home), None);
+    }
+
+    #[test]
+    fn marker_file_marks_non_git_projects() {
+        let (_tmp, home) = layout();
+        let file = home.join("notes/plain/sub/todo.md");
+        assert_eq!(project_root(&file, &home), Some(home.join("notes/plain")));
+        assert_eq!(project_root(&home.join("loose/x.txt"), &home), None);
+    }
+
+    #[test]
+    fn recent_edits_outweigh_older_ones() {
+        let (_tmp, home) = layout();
+        let scratch = Scratch::for_home(&home).without_tmp();
+        let a = home.join("code/alpha/src/a.rs");
+        let b = home.join("code/beta/src/b.rs");
+        // Three older edits in alpha, three newer ones in beta: beta wins on recency weight.
+        let edits = vec![a.clone(), a.clone(), a, b.clone(), b.clone(), b];
+        let got = infer(&edits, Some(&home.join("loose")), &home, &scratch).unwrap();
+        assert_eq!(got.root, home.join("code/beta"));
+        assert_eq!(got.also_touched, vec![home.join("code/alpha")]);
+        assert_eq!(got.source, RootSource::Edits);
+    }
+
+    #[test]
+    fn scratch_edits_are_ignored() {
+        let (_tmp, home) = layout();
+        let scratch = Scratch::for_home(&home).without_tmp();
+        let brain = home.join(".gemini/antigravity/brain/abc/plan.md");
+        let claude_scratch = home.join("Library/Application Support/Claude/scratchpad/x.py");
+        assert!(scratch.is_scratch(&brain));
+        assert!(scratch.is_scratch(&claude_scratch));
+        assert!(!scratch.is_scratch(&home.join("Library/Application Support/Claude/config.json")));
+
+        let edits = vec![home.join("code/alpha/src/a.rs"), brain, claude_scratch];
+        let got = infer(&edits, None, &home, &scratch).unwrap();
+        assert_eq!(got.root, home.join("code/alpha"));
+        assert!(got.also_touched.is_empty());
+    }
+
+    #[test]
+    fn falls_back_to_launch_dir() {
+        let (_tmp, home) = layout();
+        let scratch = Scratch::for_home(&home).without_tmp();
+        let got = infer(&[], Some(&home.join("code/alpha/src")), &home, &scratch).unwrap();
+        assert_eq!(got.root, home.join("code/alpha"));
+        assert_eq!(got.source, RootSource::LaunchDir);
+
+        // Not a project at all: the folder itself.
+        let got = infer(&[], Some(&home.join("loose")), &home, &scratch).unwrap();
+        assert_eq!(got.root, home.join("loose"));
+
+        assert!(infer(&[], None, &home, &scratch).is_none());
+    }
+}

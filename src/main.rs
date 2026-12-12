@@ -5,6 +5,8 @@ use samekit::config::{
     load_machine_config, load_store_config, save_machine_config, save_store_config, SameKitPaths,
 };
 use samekit::git::{detect_gh_auth, run_isolated_gh_login};
+use samekit::handoff::output::Clipboard;
+use samekit::handoff::{build_handoff, HandoffOptions};
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::default_secret_store;
 use samekit::state::{load_state, save_state};
@@ -83,6 +85,16 @@ enum Commands {
 
     /// Show active profiles, connected harnesses, conflicts, and MCP auth/secret reminders
     Status,
+
+    /// Write a handoff so another AI harness can pick up where this one stopped (no tokens, no LLM)
+    Handoff {
+        /// Print the handoff instead of writing `.samekit/handoff.md`
+        #[arg(long)]
+        stdout: bool,
+        /// Don't copy the resume prompt to the clipboard
+        #[arg(long)]
+        no_clipboard: bool,
+    },
 
     /// Watch harness folders and sync automatically in the background
     Watch {
@@ -483,6 +495,13 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        }
+
+        Commands::Handoff {
+            stdout,
+            no_clipboard,
+        } => {
+            run_handoff(&paths, secrets.as_ref(), stdout, no_clipboard, cli.json)?;
         }
 
         Commands::Watch {
@@ -1000,4 +1019,92 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn run_handoff(
+    paths: &SameKitPaths,
+    secrets: &dyn samekit::secrets::SecretStore,
+    stdout: bool,
+    no_clipboard: bool,
+    json: bool,
+) -> Result<()> {
+    // Scrub the exact values SameKit keeps in the Keychain, on top of the pattern-based redaction.
+    let known_secrets = secrets
+        .list_names()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| secrets.get(name).ok().flatten())
+        .collect();
+    let report = build_handoff(&HandoffOptions {
+        cwd: std::env::current_dir()?,
+        home: paths.home.clone(),
+        write_file: !stdout,
+        clipboard: !no_clipboard,
+        known_secrets,
+    })?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if stdout {
+        print!("{}", report.markdown);
+        return Ok(());
+    }
+
+    let ok = "ok".green().bold().to_string();
+    let warn = "!".yellow().bold().to_string();
+    match (&report.session, &report.fallback_reason) {
+        (Some(s), _) => println!("{ok} Found {} session {}", s.harness_name, s.session_id),
+        (None, reason) => println!(
+            "{warn} {}; wrote a git-only handoff",
+            capitalize(reason.as_deref().unwrap_or("no harness session found"))
+        ),
+    }
+    let project = samekit::handoff::render::tilde(&report.project, &paths.home);
+    let git = if report.is_git_repo {
+        format!(
+            " (branch {}, {} uncommitted)",
+            report.branch.as_deref().unwrap_or("unknown"),
+            report.uncommitted
+        )
+    } else {
+        " (not a git repo)".to_string()
+    };
+    println!("{ok} Project: {project}{git}");
+    if let Some(path) = &report.handoff_path {
+        let shown = path.strip_prefix(&report.project).unwrap_or(path);
+        let redacted = match report.redactions {
+            0 => String::new(),
+            1 => ", 1 value redacted".to_string(),
+            n => format!(", {n} values redacted"),
+        };
+        println!(
+            "{ok} Wrote {} (~{} tokens{redacted})",
+            shown.display(),
+            report.tokens_estimate
+        );
+    }
+    if report.git_exclude_added {
+        println!("{ok} Added .samekit/ to .git/info/exclude so handoffs stay out of commits");
+    }
+    match &report.clipboard {
+        Clipboard::Copied { .. } => {
+            println!("{ok} Resume prompt copied. Paste it into your next harness.")
+        }
+        Clipboard::Skipped => {}
+        Clipboard::Unavailable | Clipboard::Failed { .. } => {
+            println!("{warn} Couldn't copy to the clipboard. Resume prompt:");
+            println!("  {}", report.resume_prompt);
+        }
+    }
+    Ok(())
+}
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }

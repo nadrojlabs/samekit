@@ -1,0 +1,214 @@
+//! End-to-end: a temporary HOME and git repo, through `build_handoff`, to the written file.
+
+use regex::Regex;
+use samekit::handoff::output::Clipboard;
+use samekit::handoff::{build_handoff, HandoffOptions};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tempfile::TempDir;
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        status.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+}
+
+/// HOME with one git project in it: two commits, one modified file, one untracked file.
+fn setup() -> (TempDir, PathBuf, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let repo = home.join("code/app");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "Initial commit"]);
+    fs::write(
+        repo.join("src/main.rs"),
+        "fn main() {\n    println!(\"hi\");\n}\n",
+    )
+    .unwrap();
+    git(
+        &repo,
+        &[
+            "commit",
+            "-q",
+            "-am",
+            "Say hi with key sk-abcdefghijklmnopqrstu",
+        ],
+    );
+    fs::write(
+        repo.join("src/main.rs"),
+        "fn main() {\n    println!(\"hello\");\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.join("notes.txt"), "todo\n").unwrap();
+    (tmp, home, repo)
+}
+
+fn options(cwd: PathBuf, home: &Path) -> HandoffOptions {
+    HandoffOptions {
+        cwd,
+        home: home.to_path_buf(),
+        write_file: true,
+        clipboard: false,
+        known_secrets: vec!["keychain-value-123".to_string()],
+    }
+}
+
+/// Replaces the parts that change from run to run.
+fn normalize(markdown: &str, tmp: &Path) -> String {
+    let generated = Regex::new(r"\*\*Generated:\*\* .* UTC").unwrap();
+    let commit = Regex::new(r"- [0-9a-f]{7,} (.*) \(.* ago\)").unwrap();
+    let out = generated.replace_all(markdown, "**Generated:** <time>");
+    let out = commit.replace_all(&out, "- <sha> $1 (<when>)");
+    out.replace(&tmp.display().to_string(), "<tmp>")
+}
+
+#[test]
+fn git_only_handoff_from_a_subfolder() {
+    let (tmp, home, repo) = setup();
+    let report = build_handoff(&options(repo.join("src"), &home)).unwrap();
+
+    assert_eq!(report.project, repo);
+    assert!(report.session.is_none());
+    assert!(report.is_git_repo);
+    assert_eq!(report.branch.as_deref(), Some("main"));
+    assert_eq!(report.uncommitted, 2);
+    assert_eq!(report.redactions, 1);
+    assert!(report.git_exclude_added);
+    assert!(matches!(report.clipboard, Clipboard::Skipped));
+
+    let path = report.handoff_path.clone().unwrap();
+    assert_eq!(path, repo.join(".samekit/handoff.md"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), report.markdown);
+
+    let expected = "\
+# Handoff (auto-generated from local logs and git, no LLM)
+
+- **From:** git only (no harness session found for this project)
+- **Project:** `~/code/app`
+- **Branch:** `main`
+- **Generated:** <time>
+
+## Recent commits
+
+- <sha> Say hi with key [REDACTED] (<when>)
+- <sha> Initial commit (<when>)
+
+## Uncommitted git state (2 entries)
+
+```
+ M src/main.rs
+?? notes.txt
+
+1 file changed, 1 insertion(+), 1 deletion(-)
+```
+
+## Resume prompt
+
+> You are picking up work another agent started. Read this handoff, run `git status` and `git diff` in `<tmp>/home/code/app`, then tell me in 2–3 sentences where things stand and what you think the next step is. Wait for my go-ahead before changing anything.
+";
+    assert_eq!(normalize(&report.markdown, tmp.path()), expected);
+
+    // The clipboard prompt points at the written file by absolute path.
+    assert!(report
+        .resume_prompt
+        .contains(&format!("Read `{}`", path.display())));
+
+    // `.samekit/` is excluded locally and never shows up as untracked.
+    let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|l| l == ".samekit/"));
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["status", "--short"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&status.stdout).contains(".samekit"));
+}
+
+#[test]
+fn second_run_keeps_previous_and_does_not_duplicate_exclude() {
+    let (_tmp, home, repo) = setup();
+    let first = build_handoff(&options(repo.clone(), &home)).unwrap();
+    fs::write(repo.join("HANDOFF.md"), "# my notes\n").unwrap();
+    let second = build_handoff(&options(repo.clone(), &home)).unwrap();
+
+    assert!(!second.git_exclude_added);
+    let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.lines().filter(|l| *l == ".samekit/").count(), 1);
+    assert_eq!(
+        fs::read_to_string(repo.join(".samekit/handoff.prev.md")).unwrap(),
+        first.markdown
+    );
+    assert!(second
+        .markdown
+        .contains("This project also has `HANDOFF.md`"));
+    assert!(second
+        .resume_prompt
+        .contains("Also read the project's own `HANDOFF.md`"));
+}
+
+#[test]
+fn stdout_mode_writes_nothing() {
+    let (_tmp, home, repo) = setup();
+    let mut opts = options(repo.clone(), &home);
+    opts.write_file = false;
+    opts.clipboard = true; // ignored without a file
+    let report = build_handoff(&opts).unwrap();
+    assert!(report.handoff_path.is_none());
+    assert!(matches!(report.clipboard, Clipboard::Skipped));
+    assert!(!repo.join(".samekit").exists());
+    assert!(report.resume_prompt.contains("Read this handoff"));
+}
+
+#[test]
+fn non_git_project_uses_marker_files() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let project = home.join("notes/plan");
+    fs::create_dir_all(project.join("drafts")).unwrap();
+    fs::write(project.join("README.md"), "# plan\n").unwrap();
+
+    let report = build_handoff(&options(project.join("drafts"), &home)).unwrap();
+    assert_eq!(report.project, project);
+    assert!(!report.is_git_repo);
+    assert!(report.markdown.contains("Not a git repository."));
+    assert!(report.resume_prompt.contains("look at the files it lists"));
+    assert!(project.join(".samekit/handoff.md").is_file());
+}
+
+#[test]
+fn refuses_to_write_into_home() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let err = build_handoff(&options(home.clone(), &home)).unwrap_err();
+    assert!(err.to_string().contains("No project found"), "{err}");
+    assert!(!home.join(".samekit").exists());
+
+    // Printing is still fine.
+    let mut opts = options(home.clone(), &home);
+    opts.write_file = false;
+    assert!(build_handoff(&opts).is_ok());
+}

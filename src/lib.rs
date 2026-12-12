@@ -1,5 +1,6 @@
 pub mod config;
 pub mod git;
+pub mod handoff;
 pub mod harnesses;
 pub mod model;
 pub mod secrets;

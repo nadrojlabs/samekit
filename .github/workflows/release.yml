@@ -136,3 +136,56 @@ jobs:
           else
             gh release create "$TAG" artifacts/* --title "$TAG" --generate-notes
           fi
+
+  homebrew-tap:
+    # Points nadrojlabs/homebrew-tap at this release, so `brew upgrade` offers it.
+    # Needs the HOMEBREW_TAP_DEPLOY_KEY secret: a deploy key with write access to the tap.
+    # Skipped for pre-release tags (v1.2.3-rc1) and when the secret isn't set.
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      HAS_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+    steps:
+      - name: Check whether to bump
+        id: gate
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "HOMEBREW_TAP_DEPLOY_KEY isn't set; skipping the tap bump."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == *-* ]]; then
+            echo "$TAG is a pre-release; skipping the tap bump."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          ref: ${{ env.TAG }}
+          path: samekit
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          repository: nadrojlabs/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Update the cask and formula
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p checksums.txt -O checksums.txt
+          python3 samekit/scripts/bump-homebrew-tap.py tap "$TAG" checksums.txt
+      - name: Commit and push
+        if: steps.gate.outputs.run == 'true'
+        working-directory: tap
+        run: |
+          if git diff --quiet; then
+            echo "The tap is already at $TAG."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "samekit ${TAG#v}"
+          git push

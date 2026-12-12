@@ -2,10 +2,12 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
-## Unreleased
+## 0.2.2
 
 ### Fixed
 
+- **Hand off works for projects you moved.** After moving a project folder (for example from `~/Documents` to `~/Developer`), its older sessions were grayed out in the menu bar's Hand off tab, because they still pointed at the old folder. `samekit handoff --list` now finds the folder's new location, reports it with `moved_from`, and the menu bar hands off from there. A folder that was deleted, or that matches more than one place, still shows as missing.
+- The Hand off tab lists up to 20 recent sessions instead of 8 (the list scrolls), so a project you worked on a few days ago is still there.
 - **Install scripts are safe to run again to update.** Re-running `install.sh` or `install.ps1` now:
   - reports "Updated X -> Y" and skips the interactive setup when the machine is already connected to a Git store;
   - on Linux, restarts the `samekit-watch` service so it runs the new binary (before, it kept running the old one until logout);

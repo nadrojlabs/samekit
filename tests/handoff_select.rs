@@ -231,10 +231,32 @@ fn session_flag_picks_a_moved_project_and_maps_its_paths() {
         .markdown
         .contains("`~/code/design-tokens/limits.json`"));
 
-    // --list shows the old folder and flags it as missing.
+    // --list finds the project's new folder, so the menu bar can hand it off from there.
     let rows = list_sessions(&env.home, &[], &Selection::default(), 10);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].project.as_deref(), Some(old.as_path()));
+    assert_eq!(rows[0].project.as_deref(), Some(env.repo.as_path()));
+    assert_eq!(rows[0].moved_from.as_deref(), Some(old.as_path()));
+    assert!(rows[0].project_exists);
+
+    // Handing off from the folder --list reports (what the menu bar does) maps the paths too.
+    let select = Selection {
+        session: Some(rows[0].session_id.clone()),
+        ..Default::default()
+    };
+    let report = build_handoff(&options(&env, rows[0].project.as_ref().unwrap(), select)).unwrap();
+    assert_eq!(report.moved_from.as_deref(), Some(old.as_path()));
+    assert!(report.markdown.contains("- `src/upload.rs` ×1"));
+}
+
+#[test]
+fn list_keeps_a_deleted_project_flagged_as_missing() {
+    let env = setup();
+    let gone = env.home.join("Documents/deleted-app");
+    add_codex(&env, &gone, 60);
+    let rows = list_sessions(&env.home, &[], &Selection::default(), 10);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].project.as_deref(), Some(gone.as_path()));
+    assert!(rows[0].moved_from.is_none());
     assert!(!rows[0].project_exists);
 }
 

@@ -549,7 +549,7 @@ final class AppState: ObservableObject {
         isLoadingHandoffs = true
         defer { isLoadingHandoffs = false }
         do {
-            let sessions: [HandoffSession] = try await bridge.runJSON(["handoff", "--list", "--limit", "8"])
+            let sessions: [HandoffSession] = try await bridge.runJSON(["handoff", "--list", "--limit", "20"])
             let setting: HandoffHarnessSetting = try await bridge.runJSON(["harness", "handoff"])
             self.handoffSessions = sessions
             self.handoffHarnesses = setting.handoffHarnesses

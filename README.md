@@ -15,7 +15,7 @@
 
 Most developers bounce between Antigravity, Claude Code, Grok Build (formerly Cursor), Codex CLI, and Gemini CLI, often across a work laptop and one or more personal computers. Every tool stores skills, global rules, and MCP servers in a different folder and format.
 
-`samekit` is a single-binary cross-platform Rust sync engine (macOS, Linux, and Windows) with an optional 3.7 MB native SwiftUI macOS menu bar app (`SameKit.app`). It gives you true two-way sync across all five harnesses, strict **local-only work and personal profile isolation by default**, **one-command private GitHub setup (`samekit connect`)**, **automatic Keychain secret extraction**, and **smart 401 OAuth probing**.
+`samekit` is a single-binary cross-platform Rust sync engine (macOS, Linux, and Windows) with an optional native SwiftUI macOS menu bar app (`SameKit.app`). It gives you true two-way sync across all five harnesses, strict **local-only work and personal profile isolation by default**, **one-command private GitHub setup (`samekit connect`)**, **automatic Keychain secret extraction**, and **smart 401 OAuth probing**.
 
 When one harness runs out of tokens or hits a rate limit, **`samekit handoff`** passes the task to another. It builds the handoff from the session logs the harnesses already keep on your machine plus git, with no LLM and no tokens spent.
 
@@ -210,7 +210,7 @@ samekit ack-oauth <harness> <server>
 
 ## macOS Menu Bar App (`SameKit.app`)
 
-A lightweight 3.7 MB native SwiftUI `MenuBarExtra` app (no Dock icon, Google Drive style) lives in `macos/`. It embeds the release `samekit` binary inside `SameKit.app/Contents/Resources/samekit`, supervises `samekit watch --json` in the background, and supports Launch at Login (`SMAppService`).
+A lightweight native SwiftUI `MenuBarExtra` app (no Dock icon, Google Drive style) lives in `macos/`. It embeds the release `samekit` binary inside `SameKit.app/Contents/Resources/samekit`, supervises `samekit watch --json` in the background, and supports Launch at Login (`SMAppService`).
 
 Build and launch locally:
 

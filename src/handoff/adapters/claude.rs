@@ -260,6 +260,7 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                 cmd.error = block.get("is_error").and_then(Value::as_bool) == Some(true)
                     || cmd.exit_code.is_some_and(|c| c != 0);
                 cmd.output_tail = output_tail(strip_exit_line(&output), 3);
+                cmd.no_result = false;
             }
             continue;
         }
@@ -320,6 +321,7 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                             output_tail: String::new(),
                             exit_code: None,
                             error: false,
+                            no_result: true,
                         });
                     } else if !name.starts_with("mcp__") && !OTHER_TOOLS.contains(&name) {
                         warn_once(&mut warnings, format!("unknown tool `{name}`"));

@@ -254,3 +254,52 @@ fn claude_session_handoff_matches_golden() {
     }
     assert_eq!(got, fs::read_to_string(&golden).unwrap());
 }
+
+/// An Antigravity conversation launched from a parent folder that worked on the repo becomes a
+/// full handoff, with `task.md` as the harness's own summary. Compared with
+/// `tests/fixtures/handoff/antigravity/expected.md` (`SAMEKIT_UPDATE_GOLDEN=1` rewrites it).
+#[test]
+fn antigravity_session_handoff_matches_golden() {
+    let (tmp, home, repo) = setup();
+    fs::create_dir_all(home.join("code/design-tokens/.git")).unwrap();
+    let fill = |s: &str| {
+        s.replace("{{HOME}}", &home.display().to_string())
+            .replace("{{PROJECT}}", &repo.display().to_string())
+    };
+    let root = home.join(".gemini/antigravity");
+    let id = "aaaaaaaa-1111-2222-3333-444444444444";
+    let logs = root.join("brain").join(id).join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        fill(include_str!(
+            "fixtures/handoff/antigravity/transcript_full.jsonl"
+        )),
+    )
+    .unwrap();
+    fs::write(
+        root.join("brain").join(id).join("task.md"),
+        include_str!("fixtures/handoff/antigravity/task.md"),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("annotations")).unwrap();
+    fs::write(
+        root.join("annotations").join(format!("{id}.pbtxt")),
+        include_str!("fixtures/handoff/antigravity/annotations.pbtxt"),
+    )
+    .unwrap();
+
+    let report = build_handoff(&options(repo.clone(), &home)).unwrap();
+    let session = report.session.as_ref().expect("session found");
+    assert_eq!(session.harness, "antigravity");
+    assert_eq!(report.also_touched, vec![home.join("code/design-tokens")]);
+    assert!(!report.markdown.contains("AIzaFixture"));
+
+    let got = normalize(&report.markdown, tmp.path());
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/handoff/antigravity/expected.md");
+    if std::env::var_os("SAMEKIT_UPDATE_GOLDEN").is_some() {
+        fs::write(&golden, &got).unwrap();
+    }
+    assert_eq!(got, fs::read_to_string(&golden).unwrap());
+}

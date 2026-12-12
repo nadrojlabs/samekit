@@ -403,10 +403,10 @@ fn session_sections(
             .map(|c| {
                 let mark = if c.error { "❌ " } else { "" };
                 let out = clip(&r(&c.output_tail), 200);
-                let out = if out.is_empty() {
-                    "(no output)".to_string()
-                } else {
-                    out
+                let out = match (out.is_empty(), c.no_result) {
+                    (true, true) => "(no result recorded)".to_string(),
+                    (true, false) => "(no output)".to_string(),
+                    (false, _) => out,
                 };
                 format!("- {mark}`{}` → {out}", clip(&r(&c.cmd), 140))
             })
@@ -685,18 +685,21 @@ mod tests {
                 output_tail: "1 failed".into(),
                 exit_code: Some(101),
                 error: true,
+                no_result: false,
             },
             Command {
                 cmd: "pwd".into(),
                 output_tail: "/x".into(),
                 exit_code: Some(0),
                 error: false,
+                no_result: false,
             },
             Command {
                 cmd: "TOKEN=abcdefgh12345 cargo test".into(),
                 output_tail: "ok".into(),
                 exit_code: Some(0),
                 error: false,
+                no_result: false,
             },
         ];
         d.last_agent_message = Some("Retries work; tests pass.".into());
@@ -754,6 +757,7 @@ mod tests {
                 output_tail: "z".repeat(190),
                 exit_code: Some(0),
                 error: false,
+                no_result: false,
             })
             .collect();
         let scratch = Scratch::for_home(home);

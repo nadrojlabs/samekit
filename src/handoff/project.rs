@@ -170,6 +170,58 @@ pub fn infer(
     })
 }
 
+/// Best guess at a project folder that no longer exists (moved or deleted), from the session's
+/// recent edits: the deepest folder they share, or the latest edit's folder when they share
+/// nothing below home. Used for listing only, never to write a handoff.
+pub fn guess_missing_root(edits: &[PathBuf], home: &Path, scratch: &Scratch) -> Option<PathBuf> {
+    let real: Vec<&PathBuf> = edits.iter().filter(|p| !scratch.is_scratch(p)).collect();
+    let recent = &real[real.len().saturating_sub(RECENT_EDITS)..];
+    let latest = recent.last()?.parent()?.to_path_buf();
+    let mut common = latest.clone();
+    for path in recent {
+        while !path.starts_with(&common) {
+            if !common.pop() {
+                return Some(latest);
+            }
+        }
+    }
+    if home.starts_with(&common) {
+        Some(latest)
+    } else {
+        Some(common)
+    }
+}
+
+/// The folder `root` used to be at, when the session's edits point into a folder of the same
+/// name that no longer exists (the project was moved or renamed above that level). The most
+/// edited such folder wins.
+pub fn moved_from(
+    edits: &[PathBuf],
+    root: &Path,
+    home: &Path,
+    scratch: &Scratch,
+) -> Option<PathBuf> {
+    if edits.iter().any(|e| e.starts_with(root)) {
+        return None; // the session already worked here
+    }
+    let name = root.file_name()?;
+    let mut counts: HashMap<&Path, usize> = HashMap::new();
+    for edit in edits.iter().filter(|e| !scratch.is_scratch(e)) {
+        let old = edit
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != home) // never home itself or above it
+            .find(|a| a.file_name() == Some(name));
+        if let Some(old) = old.filter(|o| *o != root && !o.exists()) {
+            *counts.entry(old).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(p, _)| p.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +270,64 @@ mod tests {
         assert_eq!(got.root, home.join("code/beta"));
         assert_eq!(got.also_touched, vec![home.join("code/alpha")]);
         assert_eq!(got.source, RootSource::Edits);
+    }
+
+    #[test]
+    fn detects_a_moved_project() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home = tmp.path().to_path_buf();
+        let scratch = Scratch::for_home(&home).without_tmp();
+        let root = home.join("Developer/app");
+        std::fs::create_dir_all(&root).unwrap();
+        let old = home.join("Documents/app");
+        let edits = vec![old.join("src/a.rs"), old.join("src/b.rs")];
+        assert_eq!(
+            moved_from(&edits, &root, &home, &scratch),
+            Some(old.clone())
+        );
+        // Edits in the current folder, a different name, or an old folder that still exists: no move.
+        assert_eq!(
+            moved_from(&[root.join("x.rs")], &root, &home, &scratch),
+            None
+        );
+        let other = vec![home.join("Documents/web/a.rs")];
+        assert_eq!(moved_from(&other, &root, &home, &scratch), None);
+        // Edits to another project alongside don't hide the move.
+        let mixed = vec![
+            old.join("src/a.rs"),
+            home.join("code/tokens/x.json"),
+            old.join("b.rs"),
+        ];
+        assert_eq!(
+            moved_from(&mixed, &root, &home, &scratch),
+            Some(old.clone())
+        );
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(moved_from(&edits, &root, &home, &scratch), None);
+    }
+
+    #[test]
+    fn guesses_a_moved_project_from_its_edits() {
+        let home = PathBuf::from("/Users/test");
+        let scratch = Scratch::for_home(&home).without_tmp();
+        let old = home.join("Documents/old/app");
+        let edits = vec![
+            old.join("src/a.rs"),
+            home.join(".claude/projects/x/notes.md"),
+            old.join("tests/b.rs"),
+            old.join("src/c.rs"),
+        ];
+        assert_eq!(
+            guess_missing_root(&edits, &home, &scratch),
+            Some(old.clone())
+        );
+        // Edits sharing nothing below home: the latest edit's folder.
+        let spread = vec![home.join("one/x.rs"), home.join("two/y.rs")];
+        assert_eq!(
+            guess_missing_root(&spread, &home, &scratch),
+            Some(home.join("two"))
+        );
+        assert_eq!(guess_missing_root(&[], &home, &scratch), None);
     }
 
     #[test]

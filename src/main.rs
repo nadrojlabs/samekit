@@ -6,7 +6,9 @@ use samekit::config::{
 };
 use samekit::git::{detect_gh_auth, run_isolated_gh_login};
 use samekit::handoff::output::Clipboard;
-use samekit::handoff::{build_handoff, HandoffOptions};
+use samekit::handoff::{
+    build_handoff, check_harnesses, current_sessions, list_sessions, HandoffOptions, Selection,
+};
 use samekit::model::{Harness, ItemKey, ItemKind};
 use samekit::secrets::default_secret_store;
 use samekit::state::{load_state, save_state};
@@ -94,6 +96,22 @@ enum Commands {
         /// Don't copy the resume prompt to the clipboard
         #[arg(long)]
         no_clipboard: bool,
+        /// List recent sessions across all harnesses and projects
+        #[arg(long, conflicts_with_all = ["stdout", "no_clipboard", "session", "check"])]
+        list: bool,
+        /// Only consider sessions from this harness (claude, codex, antigravity, grok)
+        #[arg(long, value_name = "HARNESS")]
+        from: Option<Harness>,
+        /// Hand off this exact session: an id or a unique prefix from --list. Works for older
+        /// sessions and for projects that moved folders
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// Check that each harness's newest session still parses (run after harness updates)
+        #[arg(long, conflicts_with_all = ["stdout", "no_clipboard", "session", "from"])]
+        check: bool,
+        /// How many sessions --list shows
+        #[arg(long, default_value_t = 10, requires = "list")]
+        limit: usize,
     },
 
     /// Watch harness folders and sync automatically in the background
@@ -205,6 +223,16 @@ enum HarnessCommands {
     },
     /// Reset to auto-detecting installed harnesses on this machine
     Auto,
+    /// Choose which harnesses `samekit handoff` reads sessions from (separate from sync).
+    /// With no arguments, shows the current choice
+    Handoff {
+        /// Harnesses to hand off from, e.g. `claude codex`
+        #[arg(conflicts_with = "all")]
+        harnesses: Vec<String>,
+        /// Hand off from every harness with sessions on this machine (the default)
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -500,8 +528,36 @@ fn main() -> Result<()> {
         Commands::Handoff {
             stdout,
             no_clipboard,
+            list,
+            from,
+            session,
+            check,
+            limit,
         } => {
-            run_handoff(&paths, secrets.as_ref(), stdout, no_clipboard, cli.json)?;
+            // `samekit harness handoff` decides which harnesses to read; empty means all.
+            let harnesses = load_machine_config(&paths.machine_config)
+                .map(|m| m.handoff_harnesses)
+                .unwrap_or_default();
+            let select = Selection {
+                from,
+                session,
+                exclude: current_sessions(|name| std::env::var(name).ok()),
+            };
+            if list {
+                run_handoff_list(&paths, &harnesses, &select, limit, cli.json)?;
+            } else if check {
+                run_handoff_check(&paths, &harnesses, cli.json)?;
+            } else {
+                run_handoff(
+                    &paths,
+                    secrets.as_ref(),
+                    harnesses,
+                    select,
+                    stdout,
+                    no_clipboard,
+                    cli.json,
+                )?;
+            }
         }
 
         Commands::Watch {
@@ -821,6 +877,37 @@ fn main() -> Result<()> {
                     );
                 }
             }
+            HarnessCommands::Handoff { harnesses, all } => {
+                let mut machine = load_machine_config(&paths.machine_config)?;
+                if all || !harnesses.is_empty() {
+                    machine.handoff_harnesses = parse_handoff_harnesses(&harnesses)?;
+                    save_machine_config(&paths.machine_config, &machine)?;
+                }
+                if cli.json {
+                    let ids: Vec<&str> = machine.handoff_harnesses.iter().map(|h| h.id()).collect();
+                    println!("{}", serde_json::json!({ "handoff_harnesses": ids }));
+                } else {
+                    let shown = if machine.handoff_harnesses.is_empty() {
+                        "every harness with sessions on this machine".to_string()
+                    } else {
+                        machine
+                            .handoff_harnesses
+                            .iter()
+                            .map(|h| h.display_name())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    let verb = if all || !harnesses.is_empty() {
+                        "now hands off"
+                    } else {
+                        "hands off"
+                    };
+                    println!(
+                        "{} `samekit handoff` {verb} from {shown}",
+                        "ok".green().bold()
+                    );
+                }
+            }
             HarnessCommands::Auto => {
                 let mut machine = load_machine_config(&paths.machine_config)?;
                 machine.enabled_harnesses.clear();
@@ -1024,6 +1111,8 @@ fn main() -> Result<()> {
 fn run_handoff(
     paths: &SameKitPaths,
     secrets: &dyn samekit::secrets::SecretStore,
+    harnesses: Vec<Harness>,
+    select: Selection,
     stdout: bool,
     no_clipboard: bool,
     json: bool,
@@ -1036,15 +1125,14 @@ fn run_handoff(
         .filter_map(|name| secrets.get(name).ok().flatten())
         .collect();
     let report = build_handoff(&HandoffOptions {
-        cwd: std::env::current_dir()?,
+        cwd: logical_cwd()?,
         home: paths.home.clone(),
         write_file: !stdout,
         clipboard: !no_clipboard,
         known_secrets,
-        // Respect `samekit harness set`; an empty list (auto-detect) reads every harness.
-        harnesses: load_machine_config(&paths.machine_config)
-            .map(|m| m.enabled_harnesses)
-            .unwrap_or_default(),
+        // From `samekit harness handoff`; an empty list reads every harness.
+        harnesses,
+        select,
     })?;
 
     if json {
@@ -1058,6 +1146,13 @@ fn run_handoff(
 
     let ok = "ok".green().bold().to_string();
     let warn = "!".yellow().bold().to_string();
+    if let Some(skipped) = &report.skipped_current {
+        println!(
+            "{ok} Skipped the {} session this runs in ({})",
+            skipped.harness_name,
+            short_id(&skipped.session_id)
+        );
+    }
     match (&report.session, &report.fallback_reason) {
         (Some(s), _) => {
             let context = s
@@ -1076,10 +1171,13 @@ fn run_handoff(
                 ago(s.modified)
             );
         }
-        (None, reason) => println!(
-            "{warn} {}; wrote a git-only handoff",
-            capitalize(reason.as_deref().unwrap_or("no harness session found"))
-        ),
+        (None, reason) => {
+            println!(
+                "{warn} {}; wrote a git-only handoff",
+                capitalize(reason.as_deref().unwrap_or("no harness session found"))
+            );
+            println!("  Moved the project, or need an older session? Run `samekit handoff --list`, then --session <id>.");
+        }
     }
     let project = samekit::handoff::render::tilde(&report.project, &paths.home);
     let git = if report.is_git_repo {
@@ -1125,6 +1223,150 @@ fn run_handoff(
         }
     }
     Ok(())
+}
+
+fn run_handoff_list(
+    paths: &SameKitPaths,
+    harnesses: &[Harness],
+    select: &Selection,
+    limit: usize,
+    json: bool,
+) -> Result<()> {
+    let rows = list_sessions(&paths.home, harnesses, select, limit);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        println!("No harness sessions in the last 7 days.");
+        return Ok(());
+    }
+    for r in &rows {
+        let project = match &r.project {
+            Some(_) if r.scratch => "scratch workspace".to_string(),
+            Some(p) => {
+                let shown = samekit::handoff::render::tilde(p, &paths.home);
+                if r.project_exists {
+                    shown
+                } else {
+                    format!("{shown} (folder not found)")
+                }
+            }
+            None => "project unknown".to_string(),
+        };
+        let mut status = Vec::new();
+        if let Some(t) = r.context_tokens {
+            status.push(match r.context_limit.filter(|l| *l > 0) {
+                Some(l) => format!("{}% context", t * 100 / l),
+                None => format!("~{}k context", t.div_ceil(1000)),
+            });
+        }
+        if let Some(p) = r.rate_limit_percent {
+            status.push(format!("{p:.0}% of rate limit"));
+        }
+        if r.current {
+            status.push("this session".to_string());
+        }
+        if r.error.is_some() {
+            status.push("unreadable".to_string());
+        }
+        let status = if status.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", status.join(", "))
+        };
+        println!(
+            "{:<12} {}  {:<12} {project}{status}",
+            r.harness_name,
+            short_id(&r.session_id).bold(),
+            ago(r.modified)
+        );
+        if let Some(title) = &r.title {
+            println!("{:<12} {:<8}  \"{title}\"", "", "");
+        }
+    }
+    println!();
+    println!("Hand off one: samekit handoff --session <id> (run it in the project folder)");
+    Ok(())
+}
+
+fn run_handoff_check(paths: &SameKitPaths, harnesses: &[Harness], json: bool) -> Result<()> {
+    let checks = check_harnesses(&paths.home, harnesses);
+    let failed = checks.iter().any(|c| c.status == "error");
+    if json {
+        println!("{}", serde_json::to_string_pretty(&checks)?);
+    } else {
+        for c in &checks {
+            let mark = match c.status.as_str() {
+                "ok" => "ok".green().bold().to_string(),
+                "warnings" => " !".yellow().bold().to_string(),
+                "error" => "✗".red().bold().to_string(),
+                _ => " -".dimmed().to_string(),
+            };
+            let Some(id) = &c.session_id else {
+                let why = if c.status == "turned off" {
+                    "turned off (samekit harness handoff)"
+                } else {
+                    "no sessions in the last 7 days"
+                };
+                println!("{mark} {:<12} {why}", c.harness_name);
+                continue;
+            };
+            let version = c
+                .harness_version
+                .as_deref()
+                .map(|v| format!(", v{v}"))
+                .unwrap_or_default();
+            println!(
+                "{mark} {:<12} newest of {} session(s): {} ({}{version})",
+                c.harness_name,
+                c.recent_sessions,
+                short_id(id),
+                ago(c.modified.unwrap_or(0))
+            );
+            match &c.error {
+                Some(e) => println!("   {:<12} couldn't read it: {e}", ""),
+                None => println!(
+                    "   {:<12} {} message(s), {} edit(s), {} command(s) read",
+                    "", c.user_messages, c.edits, c.commands
+                ),
+            }
+            for w in &c.warnings {
+                println!("   {:<12} {w}", "");
+            }
+        }
+    }
+    if failed {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The current folder as the shell names it. `current_dir()` resolves symlinks (on macOS
+/// `/var/...` becomes `/private/var/...`), but harness logs record the path the user's shell
+/// showed, so `$PWD` is preferred whenever it points at the same folder.
+fn logical_cwd() -> Result<PathBuf> {
+    let real = std::env::current_dir()?;
+    let logical = std::env::var_os("PWD")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .filter(|p| p.canonicalize().ok() == real.canonicalize().ok());
+    Ok(logical.unwrap_or(real))
+}
+
+/// Parses `samekit harness handoff` arguments, refusing harnesses without a session reader.
+fn parse_handoff_harnesses(names: &[String]) -> Result<Vec<Harness>> {
+    let mut out = Vec::new();
+    for name in names {
+        let h = name.parse::<Harness>()?;
+        if h == Harness::Gemini {
+            anyhow::bail!("{} handoffs aren't supported yet", h.display_name());
+        }
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    Ok(out)
 }
 
 fn short_id(id: &str) -> &str {

@@ -3,6 +3,7 @@
 //! Builds the handoff from logs the harnesses already keep on this machine, plus git. No model,
 //! no tokens, no network. If no session can be read, it still writes a git-only handoff.
 
+pub mod adapters;
 pub mod digest;
 pub mod gitstate;
 pub mod output;
@@ -10,14 +11,19 @@ pub mod project;
 pub mod redact;
 pub mod render;
 
+use crate::model::Harness;
+use adapters::SessionAdapter;
 use anyhow::{bail, Result};
-use digest::SessionDigest;
+use digest::SessionRef;
 use output::Clipboard;
 use project::{ProjectInference, RootSource, Scratch};
 use redact::Redactor;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+/// How far back to look for sessions.
+pub const LOOKBACK: Duration = Duration::from_secs(7 * 24 * 3600);
 
 pub struct HandoffOptions {
     /// Folder the command runs from.
@@ -29,6 +35,8 @@ pub struct HandoffOptions {
     pub clipboard: bool,
     /// Exact secret values to scrub, for example the ones SameKit keeps in the Keychain.
     pub known_secrets: Vec<String>,
+    /// Harnesses whose sessions to read. Empty means all of them.
+    pub harnesses: Vec<Harness>,
 }
 
 /// Short description of the session a handoff came from.
@@ -38,7 +46,11 @@ pub struct SessionSummary {
     pub harness_name: String,
     pub session_id: String,
     pub title: Option<String>,
+    pub path: PathBuf,
+    /// Last modified time of the session log, in Unix seconds.
+    pub modified: u64,
     pub context_tokens: Option<u64>,
+    pub harness_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,40 +73,66 @@ pub struct HandoffReport {
     pub tokens_estimate: usize,
     pub redactions: usize,
     pub clipboard: Clipboard,
+    /// Unknown entries the session parser skipped. Never fatal.
+    pub parser_warnings: Vec<String>,
 }
 
 /// Builds the handoff for the project around `opts.cwd`, writes it, and copies the prompt.
 pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
     let scratch = Scratch::for_home(&opts.home);
-
-    // Harness adapters arrive in later milestones; until then every handoff is git-only.
-    let digest: Option<SessionDigest> = None;
-    let fallback_reason = digest
-        .is_none()
-        .then(|| "no harness session found for this project".to_string());
-
-    let edits: Vec<PathBuf> = digest
-        .iter()
-        .flat_map(|d| d.edits.iter().map(|e| e.path.clone()))
-        .collect();
-    let launch = digest
-        .as_ref()
-        .and_then(|d| d.launch_dir.clone())
-        .unwrap_or_else(|| opts.cwd.clone());
-    let project =
-        project::infer(&edits, Some(&launch), &opts.home, &scratch).unwrap_or(ProjectInference {
-            root: opts.cwd.clone(),
-            also_touched: Vec::new(),
-            source: RootSource::LaunchDir,
-        });
-    let root = project.root.clone();
-
+    let root = project::project_root(&opts.cwd, &opts.home).unwrap_or_else(|| opts.cwd.clone());
     if opts.write_file && is_home_or_above(&root, &opts.home) {
         bail!(
             "No project found around {}. Run `samekit handoff` inside a project folder, or add --stdout to print the handoff instead.",
             opts.cwd.display()
         );
     }
+
+    // The most recent session that worked on this project; git-only if none can be read.
+    let since = SystemTime::now()
+        .checked_sub(LOOKBACK)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let adapters = adapters::registry(&opts.harnesses);
+    let (session, digest, fallback_reason) = match find_session(&adapters, &opts.home, &root, since)
+    {
+        Some((adapter, sref)) => match adapter.digest(&sref) {
+            Ok(d) => (Some(sref), Some(d), None),
+            Err(e) => (
+                None,
+                None,
+                Some(format!(
+                    "couldn't read {} session {}: {e:#}",
+                    adapter.harness().display_name(),
+                    sref.id
+                )),
+            ),
+        },
+        None => (
+            None,
+            None,
+            Some("no harness session found for this project in the last 7 days".to_string()),
+        ),
+    };
+
+    // The project is where the command runs; other roots the session edited show as "also touched".
+    let edits: Vec<PathBuf> = digest
+        .iter()
+        .flat_map(|d| d.edits.iter().map(|e| e.path.clone()))
+        .collect();
+    let inferred = project::infer(&edits, None, &opts.home, &scratch);
+    let also_touched = inferred
+        .map(|p| {
+            std::iter::once(p.root)
+                .chain(p.also_touched)
+                .filter(|r| *r != root && !root.starts_with(r))
+                .collect()
+        })
+        .unwrap_or_default();
+    let project = ProjectInference {
+        root: root.clone(),
+        also_touched,
+        source: RootSource::CurrentDir,
+    };
 
     let git = gitstate::collect(&root);
     let existing = output::existing_handoff(&root);
@@ -135,13 +173,19 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
         branch: git.branch.clone(),
         uncommitted: git.uncommitted(),
         is_git_repo: git.is_repo,
-        session: digest.as_ref().map(|d| SessionSummary {
-            harness: d.harness.id().to_string(),
-            harness_name: d.harness.display_name().to_string(),
-            session_id: d.session_id.clone(),
-            title: d.title.clone(),
-            context_tokens: d.context_tokens,
-        }),
+        session: digest
+            .as_ref()
+            .zip(session.as_ref())
+            .map(|(d, s)| SessionSummary {
+                harness: d.harness.id().to_string(),
+                harness_name: d.harness.display_name().to_string(),
+                session_id: d.session_id.clone(),
+                title: d.title.clone(),
+                path: s.path.clone(),
+                modified: s.modified,
+                context_tokens: d.context_tokens,
+                harness_version: d.harness_version.clone(),
+            }),
         fallback_reason,
         handoff_path,
         git_exclude_added,
@@ -150,7 +194,29 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
         markdown,
         resume_prompt,
         clipboard,
+        parser_warnings: digest.map(|d| d.parser_warnings).unwrap_or_default(),
     })
+}
+
+/// Newest session, across all adapters, that worked on `project`. An adapter that fails to
+/// list its sessions is skipped rather than failing the handoff.
+fn find_session<'a>(
+    adapters: &'a [Box<dyn SessionAdapter>],
+    home: &Path,
+    project: &Path,
+    since: SystemTime,
+) -> Option<(&'a dyn SessionAdapter, SessionRef)> {
+    let mut candidates: Vec<(&dyn SessionAdapter, SessionRef)> = adapters
+        .iter()
+        .flat_map(|a| {
+            a.discover(home, since)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |s| (a.as_ref(), s))
+        })
+        .collect();
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.1.modified));
+    candidates.into_iter().find(|(a, s)| a.touches(s, project))
 }
 
 /// `$HOME` itself (where `~/.samekit` already lives) or any folder above it is never a project.

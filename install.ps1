@@ -58,6 +58,23 @@ try {
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $ExeDest = Join-Path $InstallDir "samekit.exe"
+
+    # Re-running this script updates SameKit. Windows locks a running .exe, so stop the
+    # background `samekit watch` from the previous install before replacing it.
+    $PreviousVersion = $null
+    $WasRunning = $false
+    if (Test-Path $ExeDest) {
+        try { $PreviousVersion = (& $ExeDest --version) -join "" } catch { $PreviousVersion = $null }
+        $Running = @(Get-Process -Name "samekit" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and ($_.Path -ieq $ExeDest) })
+        if ($Running.Count -gt 0) {
+            Write-Host "Stopping the running samekit background sync to update it..."
+            $Running | Stop-Process -Force
+            $Running | ForEach-Object { $_.WaitForExit(5000) | Out-Null }
+            $WasRunning = $true
+        }
+    }
+
     Move-Item -Force -Path (Join-Path $ExtractDir "samekit.exe") -Destination $ExeDest
 
     # Add install dir to User PATH (no administrator privileges required)
@@ -100,10 +117,25 @@ try {
 
     $InstalledVersion = & $ExeDest --version
     Write-Host ""
-    Write-Host "Installed $InstalledVersion to $ExeDest"
+    if ($PreviousVersion) {
+        Write-Host "Updated $PreviousVersion -> $InstalledVersion ($ExeDest)"
+    } else {
+        Write-Host "Installed $InstalledVersion to $ExeDest"
+    }
+
+    # Already connected to a Git store (an update): skip the interactive setup.
+    $AlreadyConnected = $false
+    try {
+        $StatusJson = (& $ExeDest status --json 2>$null) -join "`n"
+        $AlreadyConnected = ($LASTEXITCODE -eq 0) -and ($StatusJson -match '"git_remote":\s*"')
+    } catch {
+        $AlreadyConnected = $false
+    }
 
     # Automatically run 1-step interactive setup + connect
-    if ($env:SAMEKIT_NO_CONNECT -ne "1") {
+    if ($AlreadyConnected) {
+        Write-Host "Already connected to a Git store; skipping setup (run 'samekit connect' to change it)."
+    } elseif ($env:SAMEKIT_NO_CONNECT -ne "1") {
         Write-Host ""
         try {
             & $ExeDest connect
@@ -126,6 +158,10 @@ try {
         } catch {
             Write-Host "Tip: run 'samekit watch' to keep your harnesses synced in the background."
         }
+    } elseif ($WasRunning) {
+        # Autostart is off, but a watch was running before the update: bring it back.
+        Start-Process -FilePath $ExeDest -ArgumentList "watch" -WindowStyle Hidden
+        Write-Host "Restarted background sync with the new version."
     }
 } finally {
     if (Test-Path $TempDir) {

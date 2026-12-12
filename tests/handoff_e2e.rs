@@ -72,6 +72,7 @@ fn options(cwd: PathBuf, home: &Path) -> HandoffOptions {
         write_file: true,
         clipboard: false,
         known_secrets: vec!["keychain-value-123".to_string()],
+        harnesses: Vec::new(),
     }
 }
 
@@ -105,7 +106,7 @@ fn git_only_handoff_from_a_subfolder() {
     let expected = "\
 # Handoff (auto-generated from local logs and git, no LLM)
 
-- **From:** git only (no harness session found for this project)
+- **From:** git only (no harness session found for this project in the last 7 days)
 - **Project:** `~/code/app`
 - **Branch:** `main`
 - **Generated:** <time>
@@ -211,4 +212,45 @@ fn refuses_to_write_into_home() {
     let mut opts = options(home.clone(), &home);
     opts.write_file = false;
     assert!(build_handoff(&opts).is_ok());
+}
+
+/// A Claude Code session that worked on the repo (and briefly on a sibling repo) becomes a full
+/// handoff. Compared with `tests/fixtures/handoff/claude/expected.md`; set
+/// `SAMEKIT_UPDATE_GOLDEN=1` to rewrite that file after an intended change.
+#[test]
+fn claude_session_handoff_matches_golden() {
+    let (tmp, home, repo) = setup();
+    fs::create_dir_all(home.join("code/shared-lib/.git")).unwrap();
+    let sample = include_str!("fixtures/handoff/claude/session.jsonl")
+        .replace("{{HOME}}", &home.display().to_string())
+        .replace("{{PROJECT}}", &repo.display().to_string());
+    let sessions = home.join(".claude/projects/-encoded-uploader");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join("11111111-2222-3333-4444-555555555555.jsonl"),
+        sample,
+    )
+    .unwrap();
+
+    let report = build_handoff(&options(repo.clone(), &home)).unwrap();
+    let session = report.session.as_ref().expect("session found");
+    assert_eq!(session.harness, "claude");
+    assert_eq!(
+        session.title.as_deref(),
+        Some("Uploader retries with backoff")
+    );
+    assert_eq!(report.also_touched, vec![home.join("code/shared-lib")]);
+    assert!(report.fallback_reason.is_none());
+    assert_eq!(report.parser_warnings.len(), 2);
+    // The API key from the session (sk-...) and the commit message are both redacted.
+    assert!(!report.markdown.contains("sk-fixture"));
+    assert!(!report.markdown.contains("sk-abcdefghij"));
+
+    let got = normalize(&report.markdown, tmp.path());
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff/claude/expected.md");
+    if std::env::var_os("SAMEKIT_UPDATE_GOLDEN").is_some() {
+        fs::write(&golden, &got).unwrap();
+    }
+    assert_eq!(got, fs::read_to_string(&golden).unwrap());
 }

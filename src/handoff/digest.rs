@@ -75,6 +75,8 @@ pub struct SessionDigest {
     pub last_agent_message: Option<String>,
     /// The harness's own summaries: Claude compaction sections, Antigravity `task.md`, and so on.
     pub harness_summary: Vec<String>,
+    /// How current that summary is, e.g. `written 6 messages before the end`.
+    pub harness_summary_note: Option<String>,
     /// Unknown event or tool types met while parsing. Never fatal.
     pub parser_warnings: Vec<String>,
 }
@@ -97,7 +99,53 @@ impl SessionDigest {
             commands: Vec::new(),
             last_agent_message: None,
             harness_summary: Vec::new(),
+            harness_summary_note: None,
             parser_warnings: Vec::new(),
         }
+    }
+}
+
+/// Parses an RFC 3339 UTC timestamp such as `2026-12-12T15:33:07.123Z` into Unix seconds.
+/// Returns `None` for anything else; timestamps are only used for ordering and display.
+pub fn parse_utc_timestamp(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let (date, rest) = s.split_once('T')?;
+    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let time = rest.trim_end_matches('Z');
+    let time = time.split(['+', '.']).next()?;
+    let mut t = time.splitn(3, ':').map(|p| p.parse::<i64>().ok());
+    let (hh, mm, ss) = (t.next()??, t.next()??, t.next().flatten().unwrap_or(0));
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days from civil (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hh * 3600 + mm * 60 + ss;
+    u64::try_from(secs).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_timestamps() {
+        assert_eq!(parse_utc_timestamp("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_utc_timestamp("2026-12-12T21:05:00.123Z"),
+            Some(1_797_109_500)
+        );
+        assert_eq!(
+            parse_utc_timestamp("2000-02-29T00:00:00Z"),
+            Some(951_782_400)
+        );
+        assert_eq!(parse_utc_timestamp("not a date"), None);
     }
 }

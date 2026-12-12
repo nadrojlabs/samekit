@@ -31,13 +31,16 @@ pub struct Scratch {
 
 impl Scratch {
     pub fn for_home(home: &Path) -> Self {
+        let mut prefixes = vec![
+            PathBuf::from("/tmp"),
+            PathBuf::from("/private/tmp"),
+            home.join(".gemini/antigravity/brain"),
+            home.join(".claude/projects"),
+        ];
+        // A home folder inside /tmp (sandboxes, CI) makes /tmp the user's real workspace.
+        prefixes.retain(|p| !home.starts_with(p));
         Self {
-            prefixes: vec![
-                PathBuf::from("/tmp"),
-                PathBuf::from("/private/tmp"),
-                home.join(".gemini/antigravity/brain"),
-                home.join(".claude/projects"),
-            ],
+            prefixes,
             claude_app_support: home.join("Library/Application Support/Claude"),
         }
     }
@@ -68,8 +71,10 @@ impl Scratch {
 pub enum RootSource {
     /// Voted from the session's most recent edits.
     Edits,
-    /// No usable edits, so the launch folder (or the current folder) decided.
+    /// No usable edits, so the launch folder decided.
     LaunchDir,
+    /// The folder the command ran from (`samekit handoff` in a project).
+    CurrentDir,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -222,6 +227,13 @@ mod tests {
         assert!(scratch.is_scratch(&brain));
         assert!(scratch.is_scratch(&claude_scratch));
         assert!(!scratch.is_scratch(&home.join("Library/Application Support/Claude/config.json")));
+
+        // /tmp is scratch, unless the home folder itself lives there.
+        let normal = Scratch::for_home(Path::new("/Users/test"));
+        assert!(normal.is_scratch(Path::new("/tmp/x.py")));
+        let sandboxed = Scratch::for_home(Path::new("/tmp/ci/home"));
+        assert!(!sandboxed.is_scratch(Path::new("/tmp/ci/home/code/app/x.py")));
+        assert!(sandboxed.is_scratch(Path::new("/tmp/ci/home/.claude/projects/x.md")));
 
         let edits = vec![home.join("code/alpha/src/a.rs"), brain, claude_scratch];
         let got = infer(&edits, None, &home, &scratch).unwrap();

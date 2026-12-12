@@ -1041,6 +1041,10 @@ fn run_handoff(
         write_file: !stdout,
         clipboard: !no_clipboard,
         known_secrets,
+        // Respect `samekit harness set`; an empty list (auto-detect) reads every harness.
+        harnesses: load_machine_config(&paths.machine_config)
+            .map(|m| m.enabled_harnesses)
+            .unwrap_or_default(),
     })?;
 
     if json {
@@ -1055,7 +1059,23 @@ fn run_handoff(
     let ok = "ok".green().bold().to_string();
     let warn = "!".yellow().bold().to_string();
     match (&report.session, &report.fallback_reason) {
-        (Some(s), _) => println!("{ok} Found {} session {}", s.harness_name, s.session_id),
+        (Some(s), _) => {
+            let context = s
+                .context_tokens
+                .map(|t| format!(", ~{}k context tokens", t.div_ceil(1000)))
+                .unwrap_or_default();
+            let title = s
+                .title
+                .as_deref()
+                .map(|t| format!(" \"{t}\""))
+                .unwrap_or_default();
+            println!(
+                "{ok} Found {} session {}{title} ({}{context})",
+                s.harness_name,
+                short_id(&s.session_id),
+                ago(s.modified)
+            );
+        }
         (None, reason) => println!(
             "{warn} {}; wrote a git-only handoff",
             capitalize(reason.as_deref().unwrap_or("no harness session found"))
@@ -1088,6 +1108,12 @@ fn run_handoff(
     if report.git_exclude_added {
         println!("{ok} Added .samekit/ to .git/info/exclude so handoffs stay out of commits");
     }
+    if !report.parser_warnings.is_empty() {
+        println!(
+            "{warn} Parser skipped unknown entries: {}",
+            report.parser_warnings.join("; ")
+        );
+    }
     match &report.clipboard {
         Clipboard::Copied { .. } => {
             println!("{ok} Resume prompt copied. Paste it into your next harness.")
@@ -1099,6 +1125,28 @@ fn run_handoff(
         }
     }
     Ok(())
+}
+
+fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// `5 min ago`, `3 h ago`, `2 days ago`.
+fn ago(unix_secs: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let secs = now.saturating_sub(unix_secs);
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => match secs / 86_400 {
+            1 => "1 day ago".to_string(),
+            n => format!("{n} days ago"),
+        },
+    }
 }
 
 fn capitalize(s: &str) -> String {

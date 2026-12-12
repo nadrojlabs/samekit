@@ -154,12 +154,15 @@ pub fn markdown(input: &RenderInput, redactor: &Redactor) -> String {
             .collect();
         header.push(format!("- **Also touched:** {}", others.join(", ")));
     }
-    if let Some(branch) = git
-        .branch
-        .as_deref()
-        .or(digest.and_then(|d| d.branch.as_deref()))
-    {
-        header.push(format!("- **Branch:** `{branch}`{}", tracking(git)));
+    let session_branch = digest.and_then(|d| d.branch.as_deref());
+    match (git.branch.as_deref(), session_branch) {
+        (Some(now), Some(then)) if now != then => header.push(format!(
+            "- **Branch:** `{now}`{} (the session was on `{then}`)",
+            tracking(git)
+        )),
+        (Some(now), _) => header.push(format!("- **Branch:** `{now}`{}", tracking(git))),
+        (None, Some(then)) => header.push(format!("- **Branch:** `{then}` (from the session)")),
+        (None, None) => {}
     }
     if let Some(d) = digest {
         if let Some(tokens) = d.context_tokens {
@@ -311,8 +314,12 @@ fn session_sections(
         sections.push(
             Section::new(
                 format!(
-                    "## {}'s own summary (may be stale)",
-                    d.harness.display_name()
+                    "## {}'s own summary ({}may be stale)",
+                    d.harness.display_name(),
+                    d.harness_summary_note
+                        .as_deref()
+                        .map(|n| format!("{n}, "))
+                        .unwrap_or_default()
                 ),
                 body,
             )
@@ -324,7 +331,8 @@ fn session_sections(
     let mut counts: HashMap<&PathBuf, (usize, usize)> = HashMap::new(); // path -> (count, last index)
     let mut scratch_count = 0;
     for (i, e) in d.edits.iter().enumerate() {
-        if input.scratch.is_scratch(&e.path) {
+        // Edits inside the project always count, even when the project lives in a scratch area.
+        if !e.path.starts_with(root) && input.scratch.is_scratch(&e.path) {
             scratch_count += 1;
             continue;
         }
@@ -346,7 +354,8 @@ fn session_sections(
     };
     if !inside.is_empty() || scratch_count > 0 {
         let note = if scratch_count > 0 {
-            format!(" — {scratch_count} scratch edits ignored")
+            let plural = if scratch_count == 1 { "" } else { "s" };
+            format!(" — {scratch_count} scratch edit{plural} ignored")
         } else {
             String::new()
         };
@@ -712,7 +721,7 @@ mod tests {
         assert!(md.contains("  - Also log each retry attempt with its delay"));
         assert!(!md.contains("  - yes"));
         assert!(md.contains("**Your last message:** go ahead"));
-        assert!(md.contains("## Files edited in project (2) — 1 scratch edits ignored"));
+        assert!(md.contains("## Files edited in project (2) — 1 scratch edit ignored"));
         assert!(md.contains("- `src/upload.rs` ×2"));
         assert!(md.contains("- `.env` ×1 ⚠️ sensitive file"));
         assert!(md.contains("- `~/code/other/notes.md` ×1"));

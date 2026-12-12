@@ -2,6 +2,12 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## 0.2.3
+
+### Fixed
+
+- **SameKit reopens after you click Update.** The upgrade quit the app and Homebrew's reopen could fail while macOS caught up with the replaced app, leaving SameKit closed. The Update button now runs the upgrade through a small helper (`~/.samekit/update-helper.sh`) that outlives the app and reopens SameKit when Homebrew finishes, retrying for a few seconds if needed. This takes effect from the update after 0.2.3: updating to 0.2.3 itself still runs the old code, so reopen SameKit once by hand.
+
 ## 0.2.2
 
 ### Fixed

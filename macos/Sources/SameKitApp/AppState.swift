@@ -676,19 +676,33 @@ final class AppState: ObservableObject {
             NSWorkspace.shared.open(update.releaseURL)
             return
         }
-        let logURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".samekit/update.log")
+        let samekitDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".samekit")
+        let logURL = samekitDir.appendingPathComponent("update.log")
+        let helperURL = samekitDir.appendingPathComponent("update-helper.sh")
+        do {
+            try FileManager.default.createDirectory(at: samekitDir, withIntermediateDirectories: true)
+            try UpdateChecker.relaunchHelper.write(to: helperURL, atomically: true, encoding: .utf8)
+        } catch {
+            errorMessage = "Couldn't prepare the update: \(error.localizedDescription)"
+            return
+        }
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
+
+        // The helper runs the upgrade and then reopens SameKit. Homebrew quits this app partway
+        // through, so the app can't relaunch itself; the helper outlives it.
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: brew)
-        process.arguments = ["upgrade", "--cask", UpdateChecker.homebrewCask]
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [
+            helperURL.path, brew, UpdateChecker.homebrewCask, Bundle.main.bundlePath, logURL.path,
+        ]
         var env = ProcessInfo.processInfo.environment
         let brewBin = (brew as NSString).deletingLastPathComponent
         env["PATH"] = "\(brewBin):/usr/bin:/bin:/usr/sbin:/sbin"
         env["HOMEBREW_NO_ENV_HINTS"] = "1"
         process.environment = env
-        // Output goes to a file, not a pipe: Homebrew quits this app mid-upgrade, and a pipe with
-        // no reader would kill brew.
+        // Output goes to a file, not a pipe: a pipe with no reader would kill the helper once
+        // this app has quit.
         if let log = try? FileHandle(forWritingTo: logURL) {
             process.standardOutput = log
             process.standardError = log
@@ -701,8 +715,8 @@ final class AppState: ObservableObject {
                 if status != 0 {
                     self.errorMessage = "The update didn't finish. Run `brew upgrade --cask samekit` in Terminal, or see ~/.samekit/update.log."
                 } else {
-                    // A real upgrade quits this app before brew exits, so still being here means
-                    // Homebrew had nothing newer yet (the tap can lag the GitHub release).
+                    // A real upgrade quits this app before the helper exits, so still being here
+                    // means Homebrew had nothing newer yet (the tap can lag the GitHub release).
                     self.lastActionNote = "Homebrew doesn't have SameKit \(update.version) yet. Try again later."
                 }
             }

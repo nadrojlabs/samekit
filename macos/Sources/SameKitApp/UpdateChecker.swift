@@ -11,6 +11,34 @@ enum UpdateChecker {
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/nadrojlabs/samekit/releases/latest")!
     static let homebrewCask = "nadrojlabs/tap/samekit"
 
+    /// Shell script the Update button runs: `brew upgrade`, then reopen SameKit if the upgrade
+    /// quit it. Arguments: brew path, cask, app bundle path, log file. macOS can briefly report
+    /// a just-replaced app as missing its executable, so the reopen re-registers it and retries.
+    static let relaunchHelper = """
+    #!/bin/sh
+    brew="$1"; cask="$2"; app="$3"; log="$4"
+    "$brew" upgrade --cask "$cask" >>"$log" 2>&1
+    status=$?
+    [ "$status" -eq 0 ] || exit "$status"
+    sleep 1
+    # Still running: nothing was upgraded, or Homebrew already reopened it.
+    if /usr/bin/pgrep -x SameKit >/dev/null 2>&1; then exit 0; fi
+    lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    [ -x "$lsregister" ] && "$lsregister" -f "$app" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 10 ]; do
+      if /usr/bin/pgrep -x SameKit >/dev/null 2>&1; then exit 0; fi
+      if /usr/bin/open "$app" >>"$log" 2>&1; then
+        echo "SameKit update helper: reopened $app" >>"$log"
+        exit 0
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+    echo "SameKit update helper: couldn't reopen $app; open it from Applications." >>"$log"
+    exit 0
+    """
+
     static var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
     }

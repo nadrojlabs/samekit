@@ -9,6 +9,36 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// Notices when the process that started `samekit watch` exits. The menu bar app runs the watch as
+/// a child; if the app quits or is killed, the child would otherwise keep running and a second
+/// watch starts with the next app. On Unix an orphaned process is re-parented, so a changed parent
+/// id means the parent is gone. A watch started directly by launchd or systemd (parent id 1) is
+/// left alone.
+struct ParentWatch {
+    #[cfg(unix)]
+    started_under: u32,
+}
+
+impl ParentWatch {
+    fn start() -> Self {
+        Self {
+            #[cfg(unix)]
+            started_under: std::os::unix::process::parent_id(),
+        }
+    }
+
+    fn is_gone(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.started_under != 1 && std::os::unix::process::parent_id() != self.started_under
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
 pub fn run_watch(
     paths: &SameKitPaths,
     secrets: &dyn SecretStore,
@@ -66,8 +96,13 @@ pub fn run_watch(
     let mut last_sync = Instant::now();
     // Ignore self-triggered FS events briefly right after a sync write.
     let mut suppress_until = Instant::now();
+    let parent = ParentWatch::start();
 
     loop {
+        if parent.is_gone() {
+            // The app (or shell) that started this watch has exited; don't keep syncing alone.
+            break;
+        }
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(Ok(event)) => {
                 if Instant::now() < suppress_until {

@@ -224,6 +224,59 @@ pub fn moved_from(
         .map(|(p, _)| p.to_path_buf())
 }
 
+/// Folders a moved project may now sit in: home and up to two levels below it, skipping
+/// hidden folders and `Library`. Gathered once per listing.
+pub fn relocation_parents(home: &Path) -> Vec<PathBuf> {
+    fn subdirs(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                !name.starts_with('.') && name != "Library"
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+    let first = subdirs(home);
+    let second: Vec<PathBuf> = first.iter().flat_map(|d| subdirs(d)).collect();
+    std::iter::once(home.to_path_buf())
+        .chain(first)
+        .chain(second)
+        .collect()
+}
+
+/// Where a project folder that no longer exists most likely moved to, so the menu bar can
+/// still hand it off. Looks for the folder's trailing path (longest first, e.g.
+/// `AI Agent Projects/app`, then `app`) under each of `parents`. A match counts only when it
+/// is the one folder found at that length; ambiguous moves stay unresolved.
+pub fn find_moved(old: &Path, home: &Path, parents: &[PathBuf]) -> Option<PathBuf> {
+    if old.exists() {
+        return None;
+    }
+    let rel = old.strip_prefix(home).ok()?;
+    let parts: Vec<_> = rel.components().collect();
+    for skip in 0..parts.len() {
+        let suffix: PathBuf = parts[skip..].iter().collect();
+        let mut hits: Vec<PathBuf> = parents
+            .iter()
+            .map(|p| p.join(&suffix))
+            .filter(|c| c != old && c.is_dir())
+            .collect();
+        hits.dedup();
+        match hits.len() {
+            0 => continue,
+            1 => return hits.pop(),
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +426,41 @@ mod tests {
         assert_eq!(got.root, home.join("loose"));
 
         assert!(infer(&[], None, &home, &scratch).is_none());
+    }
+
+    #[test]
+    fn finds_where_a_missing_project_moved() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let new = home.join("Developer/AI Agent Projects/voice-app");
+        fs::create_dir_all(new.join(".git")).unwrap();
+        fs::create_dir_all(home.join("Developer/AI Agent Projects/other")).unwrap();
+        let parents = relocation_parents(&home);
+        let old = home.join("Documents/AI Agent Projects/voice-app");
+        assert_eq!(find_moved(&old, &home, &parents), Some(new.clone()));
+        // The parent folder itself moved too.
+        let old_parent = home.join("Documents/AI Agent Projects");
+        assert_eq!(
+            find_moved(&old_parent, &home, &parents),
+            Some(home.join("Developer/AI Agent Projects"))
+        );
+        // A folder that still exists isn't "moved".
+        assert_eq!(find_moved(&new, &home, &parents), None);
+    }
+
+    #[test]
+    fn leaves_an_ambiguous_or_deleted_project_alone() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(home.join("a/app")).unwrap();
+        fs::create_dir_all(home.join("b/app")).unwrap();
+        fs::create_dir_all(home.join(".hidden/gone")).unwrap();
+        let parents = relocation_parents(&home);
+        assert_eq!(find_moved(&home.join("old/app"), &home, &parents), None);
+        assert_eq!(find_moved(&home.join("old/gone"), &home, &parents), None);
+        assert_eq!(
+            find_moved(&home.join("old/never-existed"), &home, &parents),
+            None
+        );
     }
 }

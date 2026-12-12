@@ -446,6 +446,10 @@ pub struct SessionListing {
     pub project: Option<PathBuf>,
     /// False when that folder no longer exists (moved or deleted).
     pub project_exists: bool,
+    /// The folder the session originally used, when the project has moved since and
+    /// `project` is its new location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<PathBuf>,
     /// True when the session only worked in a scratch folder (temporary workspace).
     pub scratch: bool,
     pub context_tokens: Option<u64>,
@@ -465,6 +469,7 @@ pub fn list_sessions(
     limit: usize,
 ) -> Vec<SessionListing> {
     let scratch = Scratch::for_home(home);
+    let mut parents: Option<Vec<PathBuf>> = None; // gathered only if a project is missing
     let adapters = adapters::registry(&enabled(harnesses, select.from));
     let since = SystemTime::now()
         .checked_sub(LOOKBACK)
@@ -482,6 +487,22 @@ pub fn list_sessions(
                     .map(|p| p.root)
                     .or_else(|| project::guess_missing_root(&edits, home, &scratch))
             });
+            // A project folder that moved (for example to another parent folder) is found again,
+            // so the menu bar can still hand it off from the new location.
+            let mut moved_from = None;
+            let project = match project {
+                Some(p) if !p.exists() && !scratch.is_scratch(&p) => {
+                    let parents = parents.get_or_insert_with(|| project::relocation_parents(home));
+                    match project::find_moved(&p, home, parents) {
+                        Some(new) => {
+                            moved_from = Some(p);
+                            Some(new)
+                        }
+                        None => Some(p),
+                    }
+                }
+                other => other,
+            };
             let in_scratch = project.as_deref().is_some_and(|p| scratch.is_scratch(p));
             SessionListing {
                 harness: s.harness.id().to_string(),
@@ -490,6 +511,7 @@ pub fn list_sessions(
                 title: d.and_then(|d| d.title.clone()).or_else(|| s.title.clone()),
                 modified: s.modified,
                 project_exists: project.as_deref().is_some_and(Path::is_dir),
+                moved_from,
                 scratch: in_scratch,
                 project,
                 context_tokens: d.and_then(|d| d.context_tokens),

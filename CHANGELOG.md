@@ -2,6 +2,17 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## Unreleased
+
+### Fixed
+
+- **Install scripts are safe to run again to update.** Re-running `install.sh` or `install.ps1` now:
+  - reports "Updated X -> Y" and skips the interactive setup when the machine is already connected to a Git store;
+  - on Linux, restarts the `samekit-watch` service so it runs the new binary (before, it kept running the old one until logout);
+  - on Windows, stops the running background sync before replacing `samekit.exe`, which Windows locks while it runs, and starts it again afterward;
+  - on macOS, stops the old app's background sync before replacing the app, and points Homebrew installs to `brew upgrade --cask samekit` instead of overwriting them;
+  - no longer adds a duplicate PATH line to your shell startup file on every run.
+
 ## 0.2.1
 
 ### Added

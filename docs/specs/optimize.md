@@ -139,7 +139,7 @@ The lightest model in the current tool that fits the task type and difficulty, a
 
 Using the four levers above, optimize checks the chat's size and recent work:
 
-- **Context size** first: if the chat is long, compacting or starting fresh saves the most, and makes any model change cheap.
+- **Context size** first: if the chat is long, compacting or starting fresh saves the most, and makes any model change cheap. Past `optimize_compact_tokens` (default 150K) optimize suggests compacting even when the model and effort already fit (see Managing context size).
 - **Model and effort:** "This chat is routine building now. Use Sonnet 5.5 (medium)." For short chats, or when the whole chat has moved to a different kind of work. Whether an effort change keeps the prompt cache isn't checked yet for any tool.
 - **Delegate:** "Keep Opus for the decisions, and send the searching to a Haiku subagent." For long chats on a strong model that keep doing light work in between hard parts.
 
@@ -168,6 +168,7 @@ Each model has its own prompt cache. Claude Code's docs: "Each model has its own
 | Short (under `optimize_short_chat_tokens`, default 40K) | **Switch in place.** The new model reads the history once; small. | `/model haiku`, or the picker |
 | Long, in a tool with `/compact` (Claude Code) | **Compact, then switch.** The current model writes its own summary, which keeps the "why" best. After that the chat is small, so switching right away re-reads almost nothing. | `/compact`, then `/model sonnet` |
 | Long, anywhere else | **New chat on the new model, with samekit's summary.** About 2.5K tokens instead of the whole history. No model call, plain text, works across vendors. | Open a new chat, paste the summary prompt |
+| Very long (past `optimize_compact_tokens`, default 150K), model already fits | **Compact now.** No model change, but every response re-reads the whole history, so shrinking it is the biggest saving left. In tools without `/compact`, a new chat on the same model with samekit's summary. | `/compact` (plus `/effort` if that should change too) |
 
 The card says it in tokens: "Switching here re-reads 160K tokens. Starting fresh with a summary uses about 2.5K."
 
@@ -176,6 +177,27 @@ The card says it in tokens: "Switching here re-reads 160K tokens. Starting fresh
 - History carries over: the context keeps growing across every switch.
 - Each model has its own cache. When a model comes back, its cache read equals its own context from its last turn (e.g. Neon at 93,735 tokens, then Hydrogen, then Neon again reads 93,736 from cache). After a long pause it reads 0.
 - Switching vendor re-counts the history. Gemini 4 Neon at 385K tokens became 508K on Claude Opus 5.5 for the same conversation, about 32% more, because the two count tokens differently. A cross-vendor switch re-reads more than the context size suggests.
+
+**Why compact now matters most.** A what-if over one Mac's last 30 days of Claude Code (24 sessions, 5,247 main-chat responses, 1.63B tokens; counts only, no message text):
+
+| Context size when the model answered | Share of tokens |
+|---|---|
+| Under 100K | under 1% |
+| 100K–200K | 16% |
+| 200K–400K | 41% |
+| 400K–1M | 43% |
+
+Replaying each chat with a compaction to a summary whenever it passed a threshold, then letting it grow again at the same pace:
+
+| Compact at | Tokens saved | Compactions in 30 days |
+|---|---|---|
+| 100K | 87–89% | 75–97 |
+| 150K | 80–83% | 44–49 |
+| 200K | 74–75% | 26–31 |
+
+150K is the default: most of the saving at about half the compactions of 100K. It's an upper bound. Most of those tokens are cache reads, and how cache reads count against subscription limits isn't published (open question 8). The replay also ignores the cost of writing each summary and any detail it loses.
+
+**1M-context defaults.** The main cause on that Mac was Claude Code's default model `opus[1m]`: with a 1M-token context, chats grow far past 200K before Claude Code compacts them on its own. When the default is a `[1m]` model and the chat is past `optimize_compact_tokens`, the suggestion adds a tip: plain `opus` compacts much sooner (`/model opus` once, or `"model": "opus"` in `~/.claude/settings.json`).
 
 **Light models are for short chats.** Haiku 5.5 is built for short, high-volume prompts; Anthropic even prices it higher above 100K prompt tokens. Optimize doesn't suggest switching a long chat (over 100K) to Haiku in place; it suggests a fresh chat or delegation instead.
 
@@ -243,20 +265,35 @@ At most one per session per hour. `optimize_notify` turns it off.
 
 ```text
 $ samekit optimize
-Claude Code · voice-ai-personal-assistant · Opus 5.5 (medium), 48K tokens
-Recent work (14 turns): searching and reading (11), small edits (3)
-Search task → Haiku 5.5 (low). Switch with /model haiku (copied). The chat is short, so switching now re-reads little.
+Claude Code · voice-ai-personal-assistant · Opus 5.5 (medium), 32K tokens
+Recent work (12 responses): search and read (10), small edit (2)
+Search and read → Haiku 5.5 (low). The chat is short (32K tokens), so switching now re-reads little.
+  - Run /model haiku
+  - Run /effort low
+  (copied: /model haiku then /effort low)
+
+$ samekit optimize      # a long chat on the right model
+Claude Code · Developer · Opus 5.5 (medium), 293K tokens
+Recent work (12 responses): plan or decide (9), small edit (3)
+Plan or decide → Opus 5.5 fits, at high effort (you're on medium), but every response re-reads 293K tokens of history. Compact now: the answers that follow read far less.
+  - Run /compact
+  - Run /effort high
+Tip: Your default model is opus[1m], a 1M-token context, so chats grow far past 200K before Claude Code compacts them. …
 
 $ samekit optimize "write unit tests for the upload client"
 Standard build → Sonnet 5.5 (medium) in Claude Code
-  Also fits: Luna (medium) in Codex; it did well on your last 9 test tasks
+  Also: GPT-6 Luna (medium) in Codex CLI (closest you have)
+  Also: Gemini 4 Hydrogen (high) in Antigravity
 ```
 
 ## Which models you have
 
 samekit only suggests models the user can pick, built from:
 
-1. **Lists the tools publish locally** (the main source, always current). Antigravity's CLI prints every model the account can use (`agy models`). T3 Code keeps a model manifest at `~/.t3/userdata/model-manifest.json` with current models per provider; on this Mac it lists `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna` for Codex, Fable/Opus/Sonnet/Haiku 5.5 for Claude, and Gemini 4 Carbon and 3.8 Flash variants for Antigravity.
+1. **Lists of the models your account has** (the main source, always current):
+   - Antigravity's CLI prints every model the account can use (`agy models`, a network call of about 3 s; samekit caches it for a day and asks only when the session is in Antigravity).
+   - Codex keeps the account's models in `~/.codex/models_cache*.json`, with `visibility` and the reasoning efforts each offers. On a free plan it holds only the Luna models; a work account shows the whole GPT line. Detection is per machine and never synced, so each Mac gets its own plan's list.
+   - T3 Code's `~/.t3/userdata/model-manifest.json` is **not** one of these: it's a catalog of current models per provider, the same for every account (it lists Astra and Sol on a free Codex plan). samekit uses it only for a tool with no account list, marked as a catalog.
 2. **Models seen in your logs.** Claude Code, Codex and Antigravity record the model on every turn; Grok Build on every message.
 3. **Each tool's settings** where they name models (Claude Code `settings.json` `model`, Codex `config.toml` `model`).
 4. **The plan tables below**, as a last resort.
@@ -438,13 +475,16 @@ samekit optimize                         # best fit for the current session in t
 samekit optimize "<what you're about to do>"
 samekit optimize --models                # models samekit thinks you have, per tool
 samekit optimize --why                   # the signals behind the current suggestion
+samekit optimize --session <id>          # another session instead of the newest here
+samekit optimize --no-clipboard          # don't copy the command or sentence
+samekit optimize --refresh               # ask Antigravity for its model list again
 samekit optimize statusline on|off       # status line segment (Claude Code, Antigravity CLI)
 samekit optimize autopilot on|off|status [--project <dir>]   # set it and forget it, but optimized
 samekit statusline                     # the segment itself (called by the tool)
 samekit usage [--days 30] [--project <dir>] [--tool <name>] [--detail] [--json] [--api-equivalent]
 ```
 
-New `machine.toml` keys: `optimize_hints` (on/off), `optimize_notify` (on/off), `optimize_notify_min_turns`, `optimize_short_chat_tokens`, `optimize_stale_idle_minutes`, `optimize_stale_min_tokens`, `optimize_learn_after`, `optimize_delegate_min_turns`, `optimize_autopilot` (off, or the projects it covers), `optimize_autopilot_min_responses`.
+New `machine.toml` keys: `optimize_hints` (on/off), `optimize_notify` (on/off), `optimize_notify_min_turns`, `optimize_short_chat_tokens`, `optimize_compact_tokens`, `optimize_stale_idle_minutes`, `optimize_stale_min_tokens`, `optimize_learn_after`, `optimize_delegate_min_turns`, `optimize_autopilot` (off, or the projects it covers), `optimize_autopilot_min_responses`.
 
 ## Milestones
 
@@ -454,8 +494,8 @@ Ordered so each step ships something useful on its own.
 2. **Task classifier** over the digest and recent turns, tested on fixtures.
 3. **`samekit usage`**: where the plan went, by task type, tool and model.
 4. **Better summaries:** every short user message, a transcript pointer, deltas when switching back. Ships in handoff first.
-5. **Model ladder and available-model detection** (`agy models`, T3's manifest, logs), with `samekit optimize --models`.
-6. **`samekit optimize`** on the command line: model, effort, context and delegate suggestions, how-to-switch per tool, in-place vs. compact vs. fresh chat.
+5. **Model ladder and available-model detection** (`agy models`, Codex's model cache, logs, settings; T3's catalog only as a fallback), with `samekit optimize --models`.
+6. **`samekit optimize`** on the command line: model, effort, context and delegate suggestions, how-to-switch per tool, in-place vs. compact vs. fresh chat, compact now past 150K, and the 1M-context tip. The 40K and 150K thresholds are fixed in this milestone; the `machine.toml` keys come later.
 7. **Menu bar:** Suggestions cards, Usage tab, notifications.
 8. **Status line** for Claude Code, then the Antigravity CLI.
 9. **Learning** from choices and results.
@@ -482,7 +522,9 @@ Researched on 2026-12-12 against the vendors' docs, Codex's and T3 Code's source
 
 7. **Autopilot's file formats.** Confirm before milestone 11, against each tool's current docs: that Codex agent files in `~/.codex/agents/` and Grok Build agent files accept a pinned model, and whether a Claude Code hook can change the model of a running chat (as far as is known, hooks can add text to a chat but not switch its model).
 
-Settled: model lists come from the tools at runtime (`agy models`, T3's manifest, logs), with a small built-in ladder as the fallback. Grok Build records no token counts, so it reports task types and models only.
+8. **How cache reads count against plans.** Most tokens in long chats are cache reads, which the API bills at a fraction of normal input. No vendor says how they weigh against subscription limits, so "compacting cut tokens by 80%" may be a much smaller cut in plan usage. Check with Claude Code's and Codex's limit readings: the same work in a compacted and an uncompacted chat.
+
+Settled: model lists come from the tools at runtime (`agy models`, Codex's model cache, logs, settings; T3's catalog only as a fallback), with a small built-in ladder as the fallback. Grok Build records no token counts, so it reports task types and models only.
 
 ## Prior art
 

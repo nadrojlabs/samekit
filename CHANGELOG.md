@@ -2,7 +2,7 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
-## Unreleased
+## 0.3.2
 
 ### Added
 

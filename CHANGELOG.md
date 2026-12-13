@@ -13,6 +13,11 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - It reads the tools turned on in `samekit harness handoff` and says which ones it left out. `--tool` reads one of them anyway.
   - Totals are in tokens, not dollars, because subscriptions are what it optimizes.
   - Grok Build's logs name the model but record no token counts, so its chats are counted but not measured.
+- **Optimize in the menu bar:**
+  - A **Suggestions** section next to Needs attention, with one card per session active in the last 2 hours that has something to change. Each card has **Copy** (the command or sentence), **Why?** (steps, tips and signals) and **Dismiss**, which hides the card until the work in that chat changes. A blue dot on the icon means a suggestion is waiting; orange still means something needs attention.
+  - A **Usage** tab with `samekit usage` for 7, 30 or 90 days: tokens by task type and by tool and model, and how much of it was cache reads.
+  - A notification, with a Copy button, when a heavy model has spent 15 or more responses in a row on searching, reading or small edits. At most one per session per hour.
+  - Behind it: `samekit optimize --live [--hours N] [--json]` lists the suggestions for every recently active session.
 - **`samekit optimize`**: the best fit for the session in the current folder, on the command line. It names the task from the recent stretch of the chat, picks the lightest model you have that fits it, with its effort level, then the lever that saves the most:
   - **stay** when the current model and effort fit;
   - **change effort** when the model is right ("Opus 5.5 is right, at high effort; you're on medium");

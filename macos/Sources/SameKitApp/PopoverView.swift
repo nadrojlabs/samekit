@@ -4,6 +4,7 @@ private enum PopoverTab: String, CaseIterable {
     case overview = "Overview"
     case library = "Library"
     case handoff = "Hand off"
+    case usage = "Usage"
 }
 
 private enum LibraryFilter: String, CaseIterable {
@@ -38,6 +39,7 @@ struct PopoverView: View {
     @State private var libraryFilter: LibraryFilter = .all
     @State private var searchText = ""
     @State private var secretDrafts: [String: String] = [:]
+    @State private var expandedWhy: Set<String> = []
 
     // Onboarding & Git connect state
     @State private var initRemote = ""
@@ -78,6 +80,11 @@ struct PopoverView: View {
                     Divider()
                 }
 
+                if !appState.visibleSuggestions.isEmpty {
+                    suggestionsSection
+                    Divider()
+                }
+
                 if appState.promptConnectGit && (status.gitRemote == nil || status.gitRemote?.isEmpty == true) {
                     connectGitCard(compactBanner: true)
                     Divider()
@@ -104,6 +111,8 @@ struct PopoverView: View {
                     librarySection(status: status)
                 case .handoff:
                     handoffSection
+                case .usage:
+                    usageSection
                 }
             } else if let err = appState.errorMessage {
                 errorBanner(err)
@@ -128,6 +137,7 @@ struct PopoverView: View {
             Task {
                 await appState.refreshStatus()
                 await appState.refreshHandoffWarnings()
+                await appState.refreshSuggestions()
                 if selectedTab == .handoff {
                     await appState.refreshHandoffs()
                 }
@@ -299,6 +309,202 @@ struct PopoverView: View {
             .disabled(appState.isSyncing)
         }
         .padding(16)
+    }
+
+    // MARK: - Optimize suggestions
+
+    private var suggestionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Suggestions")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            ForEach(appState.visibleSuggestions) { suggestion in
+                suggestionCard(suggestion)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func suggestionCard(_ s: OptimizeSuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "wand.and.stars")
+                    .foregroundStyle(.blue)
+                    .font(.caption)
+                Text(suggestionTitle(s))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            Text(s.headline)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            if expandedWhy.contains(s.id) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(s.steps, id: \.self) { step in
+                        Text("• \(step)").font(.caption2)
+                    }
+                    ForEach(s.tips, id: \.self) { tip in
+                        Text("Tip: \(tip)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    ForEach(s.why, id: \.self) { why in
+                        Text("· \(why)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                if let title = s.copyTitle {
+                    Button(appState.recentlyCopied == "optimize-\(s.sessionId)" ? "Copied ✓" : title) {
+                        appState.copySuggestion(s)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .help(s.copy ?? "")
+                }
+                Button(expandedWhy.contains(s.id) ? "Less" : "Why?") {
+                    if expandedWhy.contains(s.id) {
+                        expandedWhy.remove(s.id)
+                    } else {
+                        expandedWhy.insert(s.id)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                Spacer()
+                Button("Dismiss") { appState.dismissSuggestion(s) }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                    .foregroundStyle(.secondary)
+                    .help("Hide until the work in this chat changes")
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func suggestionTitle(_ s: OptimizeSuggestion) -> String {
+        var parts = [s.project ?? "Unknown project", s.harnessName]
+        if let current = s.current { parts.append(current.label) }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Usage tab
+
+    private var usageSection: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Picker("", selection: $appState.usageDays) {
+                        Text("7 days").tag(7)
+                        Text("30 days").tag(30)
+                        Text("90 days").tag(90)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 200)
+                    .onChange(of: appState.usageDays) { _, _ in
+                        Task { await appState.refreshUsage() }
+                    }
+                    Spacer()
+                    if appState.isLoadingUsage {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if let r = appState.usageReport {
+                    Text("\(r.sessions) sessions · \(r.responses.formatted()) responses · \(compactTokens(r.tokens.total)) tokens")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if r.tokens.total > 0 {
+                        Text("Cache reads \(percent(r.tokens.cacheRead, of: r.tokens.total)): mostly re-reading long chats.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    usageHeader("By task type")
+                    ForEach(r.byTask) { row in
+                        usageRow(
+                            title: row.label,
+                            detail: row.topModel.map { "\($0) \(row.topModelPercent)%" },
+                            tokens: row.tokens.total,
+                            total: r.tokens.total
+                        )
+                    }
+                    usageHeader("By tool and model")
+                    ForEach(r.byModel) { row in
+                        usageRow(
+                            title: "\(row.harnessName) · \(row.model)\(row.effort.map { " (\($0))" } ?? "")",
+                            detail: row.subagent ? "subagents" : nil,
+                            tokens: row.tokens.total,
+                            total: r.tokens.total
+                        )
+                    }
+                    ForEach(r.noTokens) { row in
+                        Text("\(row.harnessName): \(row.responses) responses, no token counts recorded")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !r.notRead.isEmpty {
+                        Text("Not read (off in Hand off settings): \(r.notRead.joined(separator: ", "))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if !appState.isLoadingUsage {
+                    Text("No usage yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+        }
+        .frame(maxHeight: 360)
+        .task {
+            if appState.usageReport == nil { await appState.refreshUsage() }
+        }
+    }
+
+    private func usageHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .padding(.top, 4)
+    }
+
+    private func usageRow(title: String, detail: String?, tokens: UInt64, total: UInt64) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title).font(.caption).lineLimit(1)
+                Spacer()
+                Text("\(compactTokens(tokens)) · \(percent(tokens, of: total))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            GeometryReader { geo in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.blue.opacity(0.55))
+                    .frame(width: total > 0 ? geo.size.width * CGFloat(Double(tokens) / Double(total)) : 0)
+            }
+            .frame(height: 4)
+            if let detail {
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func compactTokens(_ n: UInt64) -> String {
+        let d = Double(n)
+        if d >= 1e9 { return String(format: "%.1fB", d / 1e9) }
+        if d >= 1e6 { return String(format: "%.1fM", d / 1e6) }
+        if d >= 1e3 { return String(format: "%.0fK", d / 1e3) }
+        return "\(n)"
+    }
+
+    private func percent(_ part: UInt64, of total: UInt64) -> String {
+        guard total > 0 else { return "0%" }
+        return "\(Int((Double(part) / Double(total) * 100).rounded()))%"
     }
 
     private func attentionSection(status: StatusReport) -> some View {

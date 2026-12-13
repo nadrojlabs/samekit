@@ -9,7 +9,10 @@ struct SameKitMenuBarApp: App {
         MenuBarExtra {
             PopoverView(appState: appState)
         } label: {
-            Image(nsImage: SameKitMenuIcon.image(hasAttention: appState.attentionCount > 0))
+            Image(nsImage: SameKitMenuIcon.image(
+                hasAttention: appState.attentionCount > 0,
+                hasSuggestion: !appState.visibleSuggestions.isEmpty
+            ))
                 .accessibilityLabel("SameKit")
         }
         .menuBarExtraStyle(.window)
@@ -17,14 +20,21 @@ struct SameKitMenuBarApp: App {
 }
 
 private enum SameKitMenuIcon {
-    private static let normalIcon: NSImage = renderIcon(hasAttention: false)
-    private static let attentionIcon: NSImage = renderIcon(hasAttention: true)
+    private static let normalIcon: NSImage = renderIcon(badge: nil)
+    // Orange: something needs attention. Blue: only a suggestion, which can wait.
+    private static let attentionIcon: NSImage = renderIcon(
+        badge: NSColor(srgbRed: 249.0 / 255.0, green: 115.0 / 255.0, blue: 22.0 / 255.0, alpha: 1.0)
+    )
+    private static let suggestionIcon: NSImage = renderIcon(
+        badge: NSColor(srgbRed: 59.0 / 255.0, green: 130.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+    )
 
-    static func image(hasAttention: Bool) -> NSImage {
-        hasAttention ? attentionIcon : normalIcon
+    static func image(hasAttention: Bool, hasSuggestion: Bool) -> NSImage {
+        if hasAttention { return attentionIcon }
+        return hasSuggestion ? suggestionIcon : normalIcon
     }
 
-    private static func renderIcon(hasAttention: Bool) -> NSImage {
+    private static func renderIcon(badge: NSColor?) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: true) { rect in
             let s = rect.width / 32.0
@@ -69,13 +79,13 @@ private enum SameKitMenuIcon {
             NSColor(srgbRed: 167.0 / 255.0, green: 139.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0).setFill()
             bar3.fill()
 
-            if hasAttention {
+            if let badge {
                 let badgeSize = 8.0 * s
                 let badgeRect = NSRect(x: 23.0 * s, y: 1.0 * s, width: badgeSize, height: badgeSize)
                 let ringRect = badgeRect.insetBy(dx: -1.5 * s, dy: -1.5 * s)
                 NSColor(srgbRed: 13.0 / 255.0, green: 17.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0).setFill()
                 NSBezierPath(ovalIn: ringRect).fill()
-                NSColor(srgbRed: 249.0 / 255.0, green: 115.0 / 255.0, blue: 22.0 / 255.0, alpha: 1.0).setFill()
+                badge.setFill()
                 NSBezierPath(ovalIn: badgeRect).fill()
             }
 

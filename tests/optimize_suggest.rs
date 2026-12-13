@@ -4,7 +4,7 @@
 use samekit::handoff::digest::{Command, Msg, SessionDigest, TurnRecord};
 use samekit::model::Harness;
 use samekit::optimize::models::{rung, AvailableModel, Source, ToolModels};
-use samekit::optimize::suggest::{suggest, Lever};
+use samekit::optimize::suggest::{heavy_on_light, live, suggest, Lever, NOTIFY_LIGHT_RESPONSES};
 
 const T0: u64 = 1_796_896_800;
 
@@ -439,4 +439,115 @@ fn a_long_chat_on_the_right_model_compacts_now() {
     assert_eq!(s.lever, Lever::Compact);
     assert!(s.steps[0].starts_with("Run /compact"), "{:?}", s.steps);
     assert_eq!(s.copy.as_deref(), Some("/compact"));
+}
+
+#[test]
+fn live_cards_skip_stay_and_notify_on_long_light_runs() {
+    // 16 search-and-read responses on Opus: delegate, and worth a notification.
+    let mut d = session(
+        Harness::Claude,
+        "claude-opus-5-5",
+        "medium",
+        150_000,
+        "Find every caller of the sync API",
+    );
+    turns(
+        &mut d,
+        16,
+        &["Grep", "Read"],
+        "claude-opus-5-5",
+        "medium",
+        150_000,
+    );
+    assert_eq!(heavy_on_light(&d), 16);
+    let s = suggest(&d, &claude()).unwrap();
+    let l = live(&d, s, Some("app".into()), 42).unwrap();
+    assert!(l.notify);
+    assert_eq!(l.light_streak, 16);
+    assert_eq!(
+        l.dismiss_key,
+        "s1:Search and read:Delegate:claude-haiku-5-5"
+    );
+
+    // The same run on Haiku: light work on a light model is no reason to notify.
+    let mut d = session(
+        Harness::Claude,
+        "claude-haiku-5-5",
+        "low",
+        20_000,
+        "Find every caller of the sync API",
+    );
+    turns(
+        &mut d,
+        NOTIFY_LIGHT_RESPONSES + 1,
+        &["Grep", "Read"],
+        "claude-haiku-5-5",
+        "low",
+        20_000,
+    );
+    assert_eq!(heavy_on_light(&d), 0);
+
+    // A short run on Opus gets a card but no notification.
+    let mut d = session(
+        Harness::Claude,
+        "claude-opus-5-5",
+        "medium",
+        20_000,
+        "Where is the retry logic?",
+    );
+    turns(
+        &mut d,
+        6,
+        &["Grep", "Read"],
+        "claude-opus-5-5",
+        "medium",
+        20_000,
+    );
+    let s = suggest(&d, &claude()).unwrap();
+    let l = live(&d, s, None, 0).unwrap();
+    assert!(!l.notify);
+
+    // A fitting model gets no card at all.
+    let mut d = session(
+        Harness::Claude,
+        "claude-opus-5-5",
+        "medium",
+        30_000,
+        "Why does the upload test fail?",
+    );
+    failing_run(&mut d, "claude-opus-5-5", 30_000);
+    let s = suggest(&d, &claude()).unwrap();
+    assert!(live(&d, s, None, 0).is_none());
+
+    // The JSON the menu bar reads: suggestion fields sit next to the live ones.
+    let mut d = session(
+        Harness::Claude,
+        "claude-opus-5-5",
+        "medium",
+        20_000,
+        "Where is the retry logic?",
+    );
+    turns(
+        &mut d,
+        6,
+        &["Grep", "Read"],
+        "claude-opus-5-5",
+        "medium",
+        20_000,
+    );
+    let l = live(&d, suggest(&d, &claude()).unwrap(), None, 0).unwrap();
+    let v = serde_json::to_value(&l).unwrap();
+    for key in [
+        "dismiss_key",
+        "notify",
+        "light_streak",
+        "session_id",
+        "headline",
+        "pick",
+        "lever",
+        "copy",
+    ] {
+        assert!(v.get(key).is_some(), "missing {key}");
+    }
+    assert_eq!(v["pick"]["best_available"], false);
 }

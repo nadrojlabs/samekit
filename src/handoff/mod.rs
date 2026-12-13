@@ -410,6 +410,25 @@ pub fn session_for(
     Ok(Some((sref, d)))
 }
 
+/// Sessions changed in the last `within`, newest first, read in full; at most `limit`. For
+/// the menu bar's live suggestions. Sessions that can't be read are skipped.
+pub fn live_sessions(
+    home: &Path,
+    harnesses: &[Harness],
+    within: std::time::Duration,
+    limit: usize,
+) -> Vec<(SessionRef, SessionDigest)> {
+    let adapters = adapters::registry(harnesses);
+    let since = SystemTime::now()
+        .checked_sub(within)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    discover_all(&adapters, home, since)
+        .into_iter()
+        .take(limit)
+        .filter_map(|(adapter, s)| read_digest(adapter, &s, home).ok().map(|d| (s, d)))
+        .collect()
+}
+
 /// The harnesses to read: the configured ones, narrowed to `from`.
 fn enabled(configured: &[Harness], from: Option<Harness>) -> Vec<Harness> {
     match from {

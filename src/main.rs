@@ -134,6 +134,12 @@ enum Commands {
         /// Don't copy the command or sentence to the clipboard
         #[arg(long)]
         no_clipboard: bool,
+        /// Suggestions for every session active in the last 2 hours (for the menu bar)
+        #[arg(long, conflicts_with_all = ["task", "models", "session"])]
+        live: bool,
+        /// With --live: how far back a session counts as active
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=168), requires = "live")]
+        hours: u64,
         /// Ask Antigravity for its model list again instead of using today's cached one
         #[arg(long)]
         refresh: bool,
@@ -623,9 +629,56 @@ fn main() -> Result<()> {
             why,
             session,
             no_clipboard,
+            live,
+            hours,
             refresh,
         } => {
             use samekit::optimize::{models as m, suggest as sg};
+            if live {
+                let harnesses = load_machine_config(&paths.machine_config)
+                    .map(|c| c.handoff_harnesses)
+                    .unwrap_or_default();
+                let sessions = samekit::handoff::live_sessions(
+                    &paths.home,
+                    &harnesses,
+                    std::time::Duration::from_secs(hours * 60 * 60),
+                    12,
+                );
+                let agy = sessions
+                    .iter()
+                    .any(|(_, d)| d.harness == Harness::Antigravity);
+                let tools = m::assemble(&m::gather_with(&paths.home, refresh, agy));
+                let out: Vec<sg::LiveSuggestion> = sessions
+                    .iter()
+                    .filter_map(|(sref, d)| {
+                        let tool = tools.iter().find(|t| t.harness == d.harness)?;
+                        let s = sg::suggest(d, tool)?;
+                        let project = d
+                            .launch_dir
+                            .as_deref()
+                            .or(sref.hint_dir.as_deref())
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned());
+                        sg::live(d, s, project, sref.modified)
+                    })
+                    .collect();
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&out)?);
+                } else if out.is_empty() {
+                    println!("No suggestions for sessions active in the last {hours} hour(s).");
+                } else {
+                    for l in &out {
+                        let s = &l.suggestion;
+                        println!(
+                            "{} · {} · {}",
+                            l.project.as_deref().unwrap_or("?"),
+                            s.harness_name,
+                            s.headline
+                        );
+                    }
+                }
+                return Ok(());
+            }
             if models {
                 let tools = m::assemble(&m::gather(&paths.home, refresh));
                 if cli.json {
@@ -690,7 +743,7 @@ fn main() -> Result<()> {
             };
             let Some(s) = sg::suggest(&digest, tool) else {
                 println!(
-                    "Too little in this {} session to name the task yet.",
+                    "The recent work in this {} session is too short or too mixed to name one task. Try again after a few more responses.",
                     digest.harness.display_name()
                 );
                 return Ok(());

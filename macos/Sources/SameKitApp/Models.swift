@@ -285,3 +285,145 @@ struct HandoffResult: Codable {
         case tokensEstimate = "tokens_estimate"
     }
 }
+
+// MARK: - Optimize
+
+/// A model and effort, as `samekit optimize` names them.
+struct OptimizePick: Codable, Hashable {
+    let model: String
+    let name: String
+    let effort: String?
+    let bestAvailable: Bool
+
+    var label: String {
+        if let effort { return "\(name) (\(effort))" }
+        return name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model, name, effort
+        case bestAvailable = "best_available"
+    }
+}
+
+/// One live session's suggestion (`samekit optimize --live --json`).
+struct OptimizeSuggestion: Codable, Identifiable, Hashable {
+    let project: String?
+    let modified: UInt64
+    let dismissKey: String
+    let notify: Bool
+    let lightStreak: Int
+    let harness: String
+    let harnessName: String
+    let sessionId: String
+    let taskLabel: String
+    let current: OptimizePick?
+    let contextTokens: UInt64?
+    let pick: OptimizePick
+    let lever: String
+    let headline: String
+    let steps: [String]
+    let copy: String?
+    let why: [String]
+    let tips: [String]
+
+    var id: String { sessionId }
+
+    /// The button's text: the first line of what gets copied.
+    var copyTitle: String? {
+        guard let copy else { return nil }
+        let first = copy.split(separator: "\n").first.map(String.init) ?? copy
+        if copy.contains("\n") { return "Copy \(first) …" }
+        return first.count > 28 ? "Copy sentence" : "Copy \(first)"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case project, modified, notify, harness, current, pick, lever, headline, steps, copy, why, tips
+        case dismissKey = "dismiss_key"
+        case lightStreak = "light_streak"
+        case harnessName = "harness_name"
+        case sessionId = "session_id"
+        case taskLabel = "task_label"
+        case contextTokens = "context_tokens"
+    }
+}
+
+struct UsageTokens: Codable, Hashable {
+    let input: UInt64
+    let cacheWrite: UInt64
+    let cacheRead: UInt64
+    let output: UInt64
+
+    var total: UInt64 { input + cacheWrite + cacheRead + output }
+
+    enum CodingKeys: String, CodingKey {
+        case input, output
+        case cacheWrite = "cache_write"
+        case cacheRead = "cache_read"
+    }
+}
+
+struct UsageTaskRow: Codable, Identifiable, Hashable {
+    let label: String
+    let responses: Int
+    let tokens: UsageTokens
+    let topModel: String?
+    let topModelPercent: UInt64
+
+    var id: String { label }
+
+    enum CodingKeys: String, CodingKey {
+        case label, responses, tokens
+        case topModel = "top_model"
+        case topModelPercent = "top_model_percent"
+    }
+}
+
+struct UsageModelRow: Codable, Identifiable, Hashable {
+    let harnessName: String
+    let model: String
+    let effort: String?
+    let subagent: Bool
+    let responses: Int
+    let tokens: UsageTokens
+
+    var id: String { "\(harnessName)|\(model)|\(effort ?? "")|\(subagent)" }
+
+    enum CodingKeys: String, CodingKey {
+        case model, effort, subagent, responses, tokens
+        case harnessName = "harness_name"
+    }
+}
+
+struct UsageNoTokens: Codable, Identifiable, Hashable {
+    let harnessName: String
+    let sessions: Int
+    let responses: Int
+
+    var id: String { harnessName }
+
+    enum CodingKeys: String, CodingKey {
+        case sessions, responses
+        case harnessName = "harness_name"
+    }
+}
+
+/// `samekit usage --json`.
+struct UsageReport: Codable {
+    let days: Int
+    let sessions: Int
+    let responses: Int
+    let tokens: UsageTokens
+    let byTask: [UsageTaskRow]
+    let byModel: [UsageModelRow]
+    let noTokens: [UsageNoTokens]
+    let notRead: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case days, sessions, responses, tokens
+        case byTask = "by_task"
+        case byModel = "by_model"
+        case noTokens = "no_tokens"
+        case notRead = "not_read"
+    }
+}

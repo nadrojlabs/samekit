@@ -18,6 +18,17 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - A **Usage** tab with `samekit usage` for 7, 30 or 90 days: tokens by task type and by tool and model, and how much of it was cache reads.
   - A notification, with a Copy button, when a heavy model has spent 15 or more responses in a row on searching, reading or small edits. At most one per session per hour.
   - Behind it: `samekit optimize --live [--hours N] [--json]` lists the suggestions for every recently active session.
+- **Autopilot** (opt-in, per project): `samekit optimize autopilot on` keeps Claude Code's setup for a project matched to how you work there. Changes apply from the next chat, never inside a running one.
+  - **Delegation:** when you do a lot of searching on a strong model, it writes a `samekit-searcher` subagent pinned to a light model (`.claude/agents/samekit-searcher.md`), and adds one line to the project's `CLAUDE.md`, between markers, telling Claude Code to use it.
+  - **Default model for new chats:** when at least half of the project's work is standard building and a lighter model fits it, it sets `model` in `.claude/settings.local.json`. Planning and debugging stay on your strong model through the suggestions.
+  - **Guardrails:**
+    - Only searching and standard building move to lighter models.
+    - Each change needs 50 responses of that task type in the project, plus a model you've already used for that task, or one you switched to when samekit suggested it 3 times.
+    - When Learning flags that model's warning signs, the change is undone.
+    - Every file is backed up first, and every change is logged with its reason in `~/.samekit/optimize-autopilot.log`.
+  - **Undo:** `samekit optimize autopilot off` undoes everything, leaving your own text and anything you edited since exactly as it is.
+  - **Antigravity:** it suggests Orchestrator for projects where most of your Antigravity work is searching, small edits and standard building, and changes no Antigravity settings itself.
+  - **Commands:** `status` shows the setup and what's waiting on more history, `run` re-tunes now, and `--dry-run` previews. The menu bar shows each project's setup with a **Turn off** button, and re-tunes every 6 hours.
 - **T3 Code:** samekit now knows which sessions T3 Code runs. It reads T3's database (`~/.t3/userdata/statev2.sqlite`, read-only: thread titles and session ids, never messages) and matches each T3 thread to the Claude Code or Codex session behind it, which samekit already reads.
   - Suggestions for a session T3 is running use T3's steps. To switch models, use T3's model picker. When a long chat should move to another model or shrink, start a new T3 thread from `samekit handoff`'s summary. The menu bar card says "in T3 Code" and shows the thread's title.
   - `samekit usage` adds a line for what ran through T3 Code. Those tokens are already counted under their own tools.

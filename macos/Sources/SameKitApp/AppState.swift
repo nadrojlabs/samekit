@@ -40,6 +40,8 @@ final class AppState: ObservableObject {
     @Published var isUpdating = false
     /// Live suggestions from `samekit optimize --live`, dismissed ones included.
     @Published var optimizeSuggestions: [OptimizeSuggestion] = []
+    /// Projects with Autopilot on.
+    @Published var autopilotProjects: [AutopilotProject] = []
     @Published var dismissedSuggestions: Set<String> =
         Set(UserDefaults.standard.stringArray(forKey: "samekit.optimizeDismissed") ?? [])
     @Published var usageReport: UsageReport?
@@ -683,6 +685,18 @@ final class AppState: ObservableObject {
         }
         self.optimizeSuggestions = live
         notifyNewSuggestions(live)
+        // `--live` also runs Autopilot's background re-tune, so read its status after.
+        if let projects: [AutopilotProject] = try? await bridge.runJSON(
+            ["optimize", "autopilot", "status"]
+        ) {
+            self.autopilotProjects = projects
+        }
+    }
+
+    /// Turns Autopilot off for a project; samekit undoes every change it made there.
+    func turnOffAutopilot(_ project: AutopilotProject) async {
+        _ = try? await bridge.runRaw(["optimize", "autopilot", "off", "--project", project.project])
+        autopilotProjects.removeAll { $0.project == project.project }
     }
 
     /// Hides a card until the session's work changes (a new task, lever or pick).

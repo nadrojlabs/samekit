@@ -186,7 +186,7 @@ pub fn collect(opts: &UsageOptions) -> UsageReport {
     report
 }
 
-fn in_project(folder: Option<&Path>, project: Option<&Path>) -> bool {
+pub fn in_project(folder: Option<&Path>, project: Option<&Path>) -> bool {
     let (Some(project), Some(folder)) = (project, folder) else {
         return project.is_none();
     };

@@ -404,9 +404,9 @@ fn codex_rollout_parses_into_a_digest() {
         vec![
             format!("{PROJECT}/src/upload.rs"),
             format!("{PROJECT}/src/limiter.rs"),
-            // Paths within one change come back sorted.
-            format!("{HOME}/Documents/Codex/2026-12-03/probe-x1/probe.rs"),
+            // Paths within one change come back in the order the log lists them.
             format!("{HOME}/code/design-tokens/limits.json"),
+            format!("{HOME}/Documents/Codex/2026-12-03/probe-x1/probe.rs"),
         ]
     );
 

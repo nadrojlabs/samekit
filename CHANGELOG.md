@@ -2,6 +2,13 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## 0.3.1
+
+### Changed
+
+- **Menu bar, Hand off tab:** a session that's near its limit now shows a yellow notice at the top ("… Hand it off?"). The best session to hand off to is shown as a highlighted card with a green **Hand off** button. Each row names the project first, then the tool, and sessions you can't hand off to (the current one, a missing folder, or one with an error) have no button.
+- **Menu bar, Usage tab:** now the same height as the Hand off tab, so the popover no longer changes size when you switch tabs.
+
 ## 0.3.0
 
 **samekit optimize** makes your AI subscriptions last longer by matching the model, effort level and context size to each task. `samekit usage` shows where your plan's tokens went. `samekit optimize` suggests a better fit for the session you're in, on the command line, in the menu bar and in Claude Code's status line, and learns from what you choose. Autopilot, if you turn it on, keeps a project's Claude Code setup matched to how you work there. Everything runs on your machine from the logs the tools already keep, with no model calls. See [docs/specs/optimize.md](docs/specs/optimize.md).

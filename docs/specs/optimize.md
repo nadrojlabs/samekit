@@ -41,7 +41,7 @@ Optimize reuses two handoff pieces behind the scenes: the session digest, to und
 1. **Task first.** Every suggestion starts from what the work is: "This is a search task → Haiku 5.5 (low)."
 2. **Tokens by task, all four levers.** Model, effort, context size and delegation are all ways to spend fewer tokens. Optimize suggests whichever saves the most for the task at hand, not always a model change.
 3. **Plan usage, not dollars.** Users are on subscriptions. Suggestions talk about tasks, and where a comparison helps, about how much of the plan a model uses. No dollar figures, with one exception: Grok Build's third-party models, which bill prepaid credit.
-4. **Suggest, never change.** samekit never changes a model, an effort level or a chat. You can ignore a suggestion or pick something else.
+4. **Suggest by default; change only on Autopilot.** Out of the box samekit never changes a model, an effort level or a chat: you can ignore a suggestion or pick something else. Autopilot, which you turn on yourself, may change defaults and delegation settings, never a running chat (see Autopilot).
 5. **Name one exact model and effort.** "Luna (low)", never "a GPT model". Every model has its own default effort, so the effort is always stated.
 6. **Only suggest models you have.** See Which models you have.
 7. **Learn from you.** Your choices and results shape future suggestions more than any benchmark does.
@@ -332,6 +332,37 @@ When a model's warning signs for a task type stay clearly above the others', sam
 
 Learning stays on the machine, in `~/.samekit/optimize-history.json`, and does not sync unless the user opts in, since habits differ between work and personal machines.
 
+## Autopilot: set it and forget it, but optimized
+
+Most people set one model once and never touch it again, and that model is the wrong fit for most of their work. Autopilot keeps the "set it and forget it" habit but makes the setting smart: you turn it on once, and samekit keeps your setup matched to how you actually work.
+
+### What it changes
+
+samekit reads logs; it doesn't control the tools' chat windows. So Autopilot works through the settings and files each tool already reads, and its changes apply from the next chat or the next delegated task.
+
+| Lever | What Autopilot does | Tools |
+|---|---|---|
+| **Delegation** (the biggest saving) | Writes subagent files pinned to light models, for example a "searcher" on Haiku 5.5 (low), and one standing line in the project's `CLAUDE.md` / `AGENTS.md`: "use the searcher subagent for file searches." The main model then delegates by itself, in every session. | Claude Code (agent files with `model:`), Codex (`~/.codex/agents/*.toml`), Grok Build (`model:` in agent files) |
+| **Default model and effort for new chats** | From your own history, for example "in this project 70% of your tokens go to standard building", sets the project's default to Sonnet 5.5 (medium) instead of Opus, and keeps Opus for planning and debugging through the suggestions. | Claude Code `settings.json`, Codex `config.toml` / profiles |
+| **Built-in delegation** | Suggests turning on Orchestrator, which already plans with a strong model and executes with a light one. Autopilot doesn't change Antigravity settings itself. | Antigravity |
+| **Mid-chat switches** | Not possible from outside a running chat, so these stay suggestions (menu bar card, status line). | — |
+
+### How it plays out
+
+1. **You turn it on once,** for a project or for everything: `samekit optimize autopilot on [--project <dir>]`.
+2. **samekit sets things up from your history,** the same data as `samekit usage`. Example: 70% building, 20% searching leads to Sonnet 5.5 (medium) as the default for new chats, a Haiku searcher subagent, and Opus kept for planning and debugging.
+3. **It keeps tuning in the background.** When your work shifts, or a new model arrives in your plan, it adjusts. When the warning signs from Learning rise for a task type (failed commands, redone edits, your corrections), it moves that task type back up to a stronger model by itself.
+4. **You can always see and undo it.** The menu bar shows the current setup ("Autopilot: building on Sonnet, searches on Haiku, planning on Opus") with one click to turn it off, which restores your previous settings.
+
+### Guardrails
+
+- **Opt-in,** per project or per tool, off by default.
+- **Only safe moves downward:** sending search-and-read and small edits to light models, and lowering the default for standard building. Planning, debugging and writing for people are never moved to a lighter model automatically; Autopilot may only move them up.
+- **Evidence first:** a change needs enough history (default: 50 classified responses for that task type in the project, `optimize_autopilot_min_responses`), and for a model you haven't used on that task, a suggestion you accepted at least `optimize_learn_after` times with low warning signs.
+- **Reversible:** every file Autopilot writes is backed up first, the way samekit already backs up harness files, and its own lines in `CLAUDE.md` / `AGENTS.md` sit between markers so they can be removed cleanly.
+- **Visible:** each change is logged in `~/.samekit/optimize-autopilot.log` and shown in the menu bar, with the reason ("searches moved to Haiku: 214 search turns, no rise in warning signs").
+- **Never inside a running chat,** and never a change to the user's own text in `CLAUDE.md` / `AGENTS.md`.
+
 ## `samekit usage`: where your plan went
 
 Optimize needs per-turn records anyway, so the same data answers "where did my allowance go?", by task, not by dollar:
@@ -408,11 +439,12 @@ samekit optimize "<what you're about to do>"
 samekit optimize --models                # models samekit thinks you have, per tool
 samekit optimize --why                   # the signals behind the current suggestion
 samekit optimize statusline on|off       # status line segment (Claude Code, Antigravity CLI)
+samekit optimize autopilot on|off|status [--project <dir>]   # set it and forget it, but optimized
 samekit statusline                     # the segment itself (called by the tool)
 samekit usage [--days 30] [--project <dir>] [--tool <name>] [--detail] [--json] [--api-equivalent]
 ```
 
-New `machine.toml` keys: `optimize_hints` (on/off), `optimize_notify` (on/off), `optimize_notify_min_turns`, `optimize_short_chat_tokens`, `optimize_stale_idle_minutes`, `optimize_stale_min_tokens`, `optimize_learn_after`, `optimize_delegate_min_turns`.
+New `machine.toml` keys: `optimize_hints` (on/off), `optimize_notify` (on/off), `optimize_notify_min_turns`, `optimize_short_chat_tokens`, `optimize_stale_idle_minutes`, `optimize_stale_min_tokens`, `optimize_learn_after`, `optimize_delegate_min_turns`, `optimize_autopilot` (off, or the projects it covers), `optimize_autopilot_min_responses`.
 
 ## Milestones
 
@@ -428,13 +460,14 @@ Ordered so each step ships something useful on its own.
 8. **Status line** for Claude Code, then the Antigravity CLI.
 9. **Learning** from choices and results.
 10. **T3 Code** grouping: map T3 threads to the native sessions samekit already reads.
+11. **Autopilot:** delegation first (subagent files and the standing line), then default model and effort for new chats, with backups, markers, the change log and the menu bar view. A narrow delegation-only Autopilot could ship earlier, right after milestone 6, if it waits for enough history in each project.
 
 Milestones 1–3 are useful on their own: a free, local view of where your subscriptions go, by task, across several tools.
 
 ## Later, not in v1
 
 - **Suggestions before the model answers.** samekit reads logs, so it sees a request after the current model has started on it. In v1 suggestions help with the next step, or with a pattern over recent turns. A Claude Code `UserPromptSubmit` hook could suggest before the model runs, but anything a hook adds to the chat is re-read every turn, and samekit doesn't manage hooks today.
-- **Writing preferences into the tools,** for example Claude Code subagent files pinned to Haiku for searches. That changes the tool's behavior instead of suggesting, so it would be opt-in.
+- **Autopilot inside a running chat.** Autopilot changes defaults and delegation, which take effect from the next chat. Switching the model of a chat that's already running would need the tool to offer a way to do it from outside.
 
 ## Open questions
 
@@ -446,6 +479,8 @@ Researched on 2026-12-12 against the vendors' docs, Codex's and T3 Code's source
 4. **Does an effort change keep the cache?** If changing effort mid-chat keeps the prompt cache, effort is the cheapest lever in a long chat. Check in Claude Code, Codex and Antigravity logs: compare cache reads on the turn before and after an effort change.
 5. **Antigravity inside T3 Code.** The reader for T3's Antigravity SQLite files needs a sample chat to test against.
 6. **How plans weigh models.** Vendors don't say exactly how much of a plan each model uses. Codex publishes messages per five hours on Plus (GPT-6.3 Astra 18–150, GPT-6.2 Sol 17–180); the others don't. The light-to-heavy order in the Appendix is enough for picking, but a plan-share figure ("this stretch used about 20% of your five-hour window") would need each tool's own limit readings, which Codex and Claude Code's status line provide.
+
+7. **Autopilot's file formats.** Confirm before milestone 11, against each tool's current docs: that Codex agent files in `~/.codex/agents/` and Grok Build agent files accept a pinned model, and whether a Claude Code hook can change the model of a running chat (as far as is known, hooks can add text to a chat but not switch its model).
 
 Settled: model lists come from the tools at runtime (`agy models`, T3's manifest, logs), with a small built-in ladder as the fallback. Grok Build records no token counts, so it reports task types and models only.
 

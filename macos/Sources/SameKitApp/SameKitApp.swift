@@ -21,12 +21,12 @@ struct SameKitMenuBarApp: App {
 
 private enum SameKitMenuIcon {
     private static let normalIcon: NSImage = renderIcon(badge: nil)
-    // Orange: something needs attention. Blue: only a suggestion, which can wait.
+    // Orange: something needs attention. Red: a suggestion to save on your AI plan.
     private static let attentionIcon: NSImage = renderIcon(
         badge: NSColor(srgbRed: 249.0 / 255.0, green: 115.0 / 255.0, blue: 22.0 / 255.0, alpha: 1.0)
     )
     private static let suggestionIcon: NSImage = renderIcon(
-        badge: NSColor(srgbRed: 59.0 / 255.0, green: 130.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+        badge: NSColor(srgbRed: 239.0 / 255.0, green: 68.0 / 255.0, blue: 68.0 / 255.0, alpha: 1.0)
     )
 
     static func image(hasAttention: Bool, hasSuggestion: Bool) -> NSImage {
@@ -80,8 +80,9 @@ private enum SameKitMenuIcon {
             bar3.fill()
 
             if let badge {
-                let badgeSize = 8.0 * s
-                let badgeRect = NSRect(x: 23.0 * s, y: 1.0 * s, width: badgeSize, height: badgeSize)
+                // Big enough to notice at menu bar size (about 7 points across).
+                let badgeSize = 13.0 * s
+                let badgeRect = NSRect(x: 19.0 * s, y: 0.0, width: badgeSize, height: badgeSize)
                 let ringRect = badgeRect.insetBy(dx: -1.5 * s, dy: -1.5 * s)
                 NSColor(srgbRed: 13.0 / 255.0, green: 17.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0).setFill()
                 NSBezierPath(ovalIn: ringRect).fill()

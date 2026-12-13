@@ -1974,6 +1974,7 @@ fn autopilot_command(
                         "last_run": st.last_run,
                         "summary": st.summary,
                         "waiting": st.waiting,
+                        "brief": st.brief,
                         "suggestions": st.suggestions,
                     })
                 })

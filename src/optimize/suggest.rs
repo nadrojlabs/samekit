@@ -298,7 +298,7 @@ fn recent_counts(d: &SessionDigest) -> Vec<(TaskType, usize)> {
 }
 
 /// Light work in a row on a heavy model before a notification is worth it.
-pub const NOTIFY_LIGHT_RESPONSES: usize = 15;
+pub const NOTIFY_LIGHT_RESPONSES: usize = 8;
 
 /// One live session's suggestion, as the menu bar shows it.
 #[derive(Debug, Clone, Serialize)]

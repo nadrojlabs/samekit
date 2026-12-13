@@ -86,6 +86,10 @@ fn moves_searches_down_only_with_evidence() {
         "{:?}",
         p.waiting
     );
+    assert_eq!(
+        p.brief,
+        vec!["Try Haiku 5.5 for searches first".to_string()]
+    );
 
     // Haiku has done searches here (as a subagent, say).
     let ev = evidence(&tasks, &[(TaskType::SearchRead, "claude-haiku-5-5", 12)]);
@@ -116,6 +120,7 @@ fn moves_searches_down_only_with_evidence() {
     );
     assert_eq!(p.searcher, None);
     assert!(p.waiting[0].contains("49 of the 50"), "{:?}", p.waiting);
+    assert_eq!(p.brief, vec!["Needs 1 more search".to_string()]);
 
     // Already on a light model: nothing to move down to.
     let mut ev = evidence(&tasks, &[(TaskType::SearchRead, "claude-haiku-5-5", 12)]);

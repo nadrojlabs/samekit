@@ -2,6 +2,21 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## Unreleased
+
+### Added
+
+- **Menu bar, Autopilot tab:** Autopilot now has its own tab. It lists the projects where it's on, with a short status ("Waiting · Needs 2 more searches", or what it changed), and your recent projects where it's off. **Turn on…** first shows what would change in that project, and nothing changes until you click **Turn on**. **Turn off** removes only the settings Autopilot added. Temporary folders are hidden.
+- **Autopilot status:** `samekit optimize autopilot status --json` now includes a short `brief` for each project saying what it's waiting for.
+
+### Changed
+
+- **Suggestions are easier to notice:** the dot on the menu bar icon is red and larger. A notification now comes after 8 responses in a row of light work on a heavy model (was 15).
+- **Menu bar text:** all text is a darker charcoal and slightly larger, so it's easier to read.
+- **Menu bar tabs:** every tab is the same height, and the Library list reaches the bottom of the menu.
+- **Usage tab:** task bars are colored by task type, as on samekit.dev.
+- **Header and footer:** the header says which session has a lighter fit, or when samekit last synced. The footer buttons now read **Open at login** and **Open store**, and suggestion cards say **Copy note for Claude**.
+
 ## 0.3.1
 
 ### Changed

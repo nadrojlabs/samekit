@@ -18,6 +18,12 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - A **Usage** tab with `samekit usage` for 7, 30 or 90 days: tokens by task type and by tool and model, and how much of it was cache reads.
   - A notification, with a Copy button, when a heavy model has spent 15 or more responses in a row on searching, reading or small edits. At most one per session per hour.
   - Behind it: `samekit optimize --live [--hours N] [--json]` lists the suggestions for every recently active session.
+- **T3 Code:** samekit now knows which sessions T3 Code runs. It reads T3's database (`~/.t3/userdata/statev2.sqlite`, read-only: thread titles and session ids, never messages) and matches each T3 thread to the Claude Code or Codex session behind it, which samekit already reads.
+  - Suggestions for a session T3 is running use T3's steps. To switch models, use T3's model picker. When a long chat should move to another model or shrink, start a new T3 thread from `samekit handoff`'s summary. The menu bar card says "in T3 Code" and shows the thread's title.
+  - `samekit usage` adds a line for what ran through T3 Code. Those tokens are already counted under their own tools.
+  - Only responses during T3's own runs count as T3's. A thread T3 imported from an existing Claude Code or Codex session doesn't make that session's earlier work T3's, so you get the tool's usual steps while you keep using it directly.
+  - Antigravity chats run by T3 are stored in T3's own files, which samekit can't read yet.
+- **Menu bar:** suggestion cards show what optimize has learned (under **Why?**).
 - **Optimize learns from you.** Suggestions adjust to your choices and results. Everything stays on the machine, in `~/.samekit/optimize-history.json`, which never syncs.
   - **Your choices:** after a suggestion to switch models, samekit reads on in that session. If you keep picking another model instead, that model becomes the suggestion after 3 choices. Ignoring a suggestion counts half as much toward staying on your current model.
   - **Your results:** for each tool, model and task type over the last 30 days, it counts warning signs: responses with a failed command, edits redone to the same file, a switch up to a stronger model right after, and corrections from you ("no", "that's wrong", "revert", "undo"). It stores only counts, never message text. A model whose rate is at least 15% and twice your other models' rate (over 20 or more responses) isn't suggested for that task type, and the suggestion says why.

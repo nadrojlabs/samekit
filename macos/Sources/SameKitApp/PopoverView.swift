@@ -345,8 +345,14 @@ struct PopoverView: View {
                     ForEach(s.steps, id: \.self) { step in
                         Text("• \(step)").font(.caption2)
                     }
+                    if let thread = s.t3Thread {
+                        Text("T3 thread: \(thread)").font(.caption2).foregroundStyle(.secondary)
+                    }
                     ForEach(s.tips, id: \.self) { tip in
                         Text("Tip: \(tip)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    ForEach(s.learned ?? [], id: \.self) { line in
+                        Text("Learned: \(line)").font(.caption2).foregroundStyle(.secondary)
                     }
                     ForEach(s.why, id: \.self) { why in
                         Text("· \(why)").font(.caption2).foregroundStyle(.secondary)
@@ -386,7 +392,8 @@ struct PopoverView: View {
     }
 
     private func suggestionTitle(_ s: OptimizeSuggestion) -> String {
-        var parts = [s.project ?? "Unknown project", s.harnessName]
+        let tool = s.t3Thread == nil ? s.harnessName : "\(s.harnessName) in T3 Code"
+        var parts = [s.project ?? "Unknown project", tool]
         if let current = s.current { parts.append(current.label) }
         return parts.joined(separator: " · ")
     }
@@ -419,6 +426,11 @@ struct PopoverView: View {
                         .foregroundStyle(.secondary)
                     if r.tokens.total > 0 {
                         Text("Cache reads \(percent(r.tokens.cacheRead, of: r.tokens.total)): mostly re-reading long chats.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let t3 = r.t3 {
+                        Text("Through T3 Code: \(compactTokens(t3.tokens.total)) tokens in \(t3.threads) thread\(t3.threads == 1 ? "" : "s"), counted under each tool below.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

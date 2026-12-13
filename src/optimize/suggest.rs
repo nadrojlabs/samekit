@@ -124,6 +124,8 @@ pub struct Suggestion {
     pub tips: Vec<String>,
     /// How your past choices and results changed the pick.
     pub learned: Vec<String>,
+    /// The T3 Code thread this session runs in, if any (its title).
+    pub t3_thread: Option<String>,
 }
 
 /// The model and effort that fit `task` in a tool, among `models`, for `vendor`. Prefers the
@@ -479,9 +481,72 @@ pub fn suggest_with(
         why: why(&class, context, searches, current_rung, pick_rung),
         tips: tips(d.harness, tool, context),
         learned,
+        t3_thread: None,
     };
     instructions(&mut s, tool);
     Some(s)
+}
+
+/// Rewrites the steps for a session that runs inside T3 Code. T3 picks the model per thread
+/// in its own model picker; switching within one provider keeps the native chat, so the
+/// whole history is re-read. Shrinking a long chat means a new T3 thread started from
+/// samekit's summary. The delegate sentence works anywhere, so it stays.
+pub fn in_t3(s: &mut Suggestion, thread: &str) {
+    s.t3_thread = Some(thread.to_string());
+    let pick = s.pick.label();
+    let task = s.task_label;
+    let tokens = s
+        .context_tokens
+        .map(|c| format!("{}K", c.div_ceil(1000)))
+        .unwrap_or_else(|| "?".into());
+    let caveat = if s.pick.best_available {
+        " It's the closest you have."
+    } else {
+        ""
+    };
+    let picker = |s: &Suggestion| {
+        match &s.pick.effort {
+        Some(e) => format!(
+            "In the T3 Code thread \"{thread}\", pick {} in the model picker, at {e} effort if it offers one",
+            s.pick.name
+        ),
+        None => format!(
+            "In the T3 Code thread \"{thread}\", pick {} in the model picker",
+            s.pick.name
+        ),
+    }
+    };
+    let fresh = |s: &mut Suggestion| {
+        s.steps = vec![
+            "Run `samekit handoff` in the project folder (it copies a resume prompt)".into(),
+            format!(
+                "Start a new thread in T3 Code on {} and paste the prompt",
+                s.pick.label()
+            ),
+        ];
+        s.copy = Some("samekit handoff".into());
+    };
+    match s.lever {
+        Lever::Stay | Lever::Delegate => {}
+        Lever::Effort | Lever::SwitchInPlace => {
+            s.steps = vec![picker(s)];
+            s.copy = None;
+        }
+        Lever::CompactThenSwitch | Lever::FreshChat => {
+            s.lever = Lever::FreshChat;
+            s.headline = format!(
+                "{task} → {pick}.{caveat} Switching in this T3 thread re-reads {tokens} tokens. A new thread with a summary uses about 2.5K."
+            );
+            fresh(s);
+        }
+        Lever::Compact => {
+            s.headline = format!(
+                "{task} → {} fits, but every response re-reads {tokens} tokens of history. Start a new T3 thread from a summary: the answers that follow read far less.",
+                s.pick.name
+            );
+            fresh(s);
+        }
+    }
 }
 
 /// The vendor whose models a tool runs when the log doesn't say.
@@ -837,7 +902,15 @@ pub fn render(s: &Suggestion, project: &str, why: bool) -> String {
         .context_tokens
         .map(|c| format!(", {}K tokens", c.div_ceil(1000)))
         .unwrap_or_default();
-    out.push_str(&format!("{} · {project} · {now}{tokens}\n", s.harness_name));
+    let via = s
+        .t3_thread
+        .as_ref()
+        .map(|t| format!(" (in T3 Code: \"{t}\")"))
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "{}{via} · {project} · {now}{tokens}\n",
+        s.harness_name
+    ));
     if !s.recent.is_empty() {
         let n: usize = s.recent.iter().map(|(_, n)| n).sum();
         let parts: Vec<String> = s

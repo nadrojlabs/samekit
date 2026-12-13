@@ -326,6 +326,10 @@ struct OptimizeSuggestion: Codable, Identifiable, Hashable {
     let copy: String?
     let why: [String]
     let tips: [String]
+    /// How past choices and results changed the pick (older engines leave it out).
+    let learned: [String]?
+    /// The T3 Code thread this session runs in, if any.
+    let t3Thread: String?
 
     var id: String { sessionId }
 
@@ -345,6 +349,8 @@ struct OptimizeSuggestion: Codable, Identifiable, Hashable {
         case sessionId = "session_id"
         case taskLabel = "task_label"
         case contextTokens = "context_tokens"
+        case learned
+        case t3Thread = "t3_thread"
     }
 }
 
@@ -409,6 +415,13 @@ struct UsageNoTokens: Codable, Identifiable, Hashable {
 }
 
 /// `samekit usage --json`.
+struct UsageT3: Codable {
+    let threads: Int
+    let sessions: Int
+    let responses: Int
+    let tokens: UsageTokens
+}
+
 struct UsageReport: Codable {
     let days: Int
     let sessions: Int
@@ -418,9 +431,11 @@ struct UsageReport: Codable {
     let byModel: [UsageModelRow]
     let noTokens: [UsageNoTokens]
     let notRead: [String]
+    /// The part that ran through T3 Code, when any did.
+    let t3: UsageT3?
 
     enum CodingKeys: String, CodingKey {
-        case days, sessions, responses, tokens
+        case days, sessions, responses, tokens, t3
         case byTask = "by_task"
         case byModel = "by_model"
         case noTokens = "no_tokens"

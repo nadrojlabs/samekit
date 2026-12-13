@@ -4,6 +4,7 @@
 use super::classify::{label_turns, TaskType};
 use crate::handoff::adapters;
 use crate::handoff::digest::{SessionDigest, TurnRecord};
+use crate::handoff::t3::T3Index;
 use crate::model::Harness;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -94,6 +95,48 @@ pub struct UsageReport {
     pub no_tokens: Vec<NoTokens>,
     /// Tools turned off in `samekit harness handoff`, so not read (names for display).
     pub not_read: Vec<&'static str>,
+    /// The part of the total that ran through T3 Code, when any did.
+    pub t3: Option<T3Usage>,
+}
+
+/// Sessions T3 Code ran, already counted under their own tools above.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct T3Usage {
+    pub threads: usize,
+    pub sessions: usize,
+    pub responses: usize,
+    pub tokens: Tokens,
+}
+
+/// Totals the sessions in `digests` that `index` places in a T3 Code thread.
+/// Only responses during one of T3's runs count: a thread T3 imported from a tool's own
+/// session doesn't make that session's earlier work T3's.
+pub fn t3_usage(digests: &[SessionDigest], index: &T3Index, since: u64) -> Option<T3Usage> {
+    let mut u = T3Usage::default();
+    let mut threads: Vec<&str> = Vec::new();
+    for d in digests {
+        let Some(thread) = index.get(d.harness, &d.session_id) else {
+            continue;
+        };
+        let mut counted = false;
+        for t in d
+            .turns
+            .iter()
+            .filter(|t| t.at.is_some_and(|a| a >= since && thread.ran_at(a)))
+        {
+            u.responses += 1;
+            u.tokens.add(t);
+            counted = true;
+        }
+        if counted {
+            u.sessions += 1;
+            threads.push(&thread.id);
+        }
+    }
+    threads.sort();
+    threads.dedup();
+    u.threads = threads.len();
+    (u.responses > 0).then_some(u)
 }
 
 /// Reads every session touched in the last `opts.days` days and totals its responses.
@@ -129,6 +172,7 @@ pub fn collect(opts: &UsageOptions) -> UsageReport {
         }
     }
     let mut report = summarize(&digests, since);
+    report.t3 = t3_usage(&digests, &T3Index::load(&opts.home), since);
     report.days = opts.days;
     report.unreadable = unreadable;
     if opts.tool.is_none() && !opts.harnesses.is_empty() {
@@ -271,6 +315,7 @@ pub fn summarize(digests: &[SessionDigest], since: u64) -> UsageReport {
         by_model: model_rows,
         no_tokens,
         not_read: Vec::new(),
+        t3: None,
     }
 }
 
@@ -380,6 +425,16 @@ pub fn render(r: &UsageReport, detail: bool) -> String {
     for (m, name) in r.by_model.iter().zip(&model_names) {
         line(row(name, m.responses, &m.tokens));
     }
+    if let Some(t) = &r.t3 {
+        line(format!(
+            "Through T3 Code: {} of these ({} in {} thread{}, {} responses), counted under their own tools above.",
+            short(t.tokens.total()),
+            plural(t.sessions, "session"),
+            t.threads,
+            if t.threads == 1 { "" } else { "s" },
+            thousands(t.responses as u64)
+        ));
+    }
 
     if !r.no_tokens.is_empty() || r.unreadable > 0 || !r.not_read.is_empty() {
         line(String::new());
@@ -442,6 +497,14 @@ pub fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
 }
 
 #[cfg(test)]

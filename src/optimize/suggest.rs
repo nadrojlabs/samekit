@@ -317,10 +317,11 @@ pub fn suggest(d: &SessionDigest, tool: &ToolModels) -> Option<Suggestion> {
         Lever::Effort
     } else if !long {
         Lever::SwitchInPlace
-    } else if d.harness == Harness::Claude {
-        Lever::CompactThenSwitch
-    } else {
+    } else if d.harness == Harness::Cursor {
+        // Grok Build's mid-chat model switch isn't confirmed: a fresh chat with a summary.
         Lever::FreshChat
+    } else {
+        Lever::CompactThenSwitch
     };
 
     let mut s = Suggestion {
@@ -464,8 +465,15 @@ fn instructions(s: &mut Suggestion, tool: &ToolModels) {
             s.headline = format!(
                 "{task} → {pick}.{caveat} Switching here re-reads {tokens} tokens, so compact first: the summary keeps the why and the switch re-reads almost nothing."
             );
-            s.steps.push("Run /compact".into());
+            compact_step(s);
             switch_steps(s, tool);
+            if s.harness == Harness::Claude {
+                if let Some(c) = &s.copy {
+                    s.copy = Some(format!("/compact\n{c}"));
+                }
+            } else {
+                s.copy = Some("/compact".into());
+            }
         }
         Lever::FreshChat => {
             s.headline = format!(
@@ -494,26 +502,15 @@ fn instructions(s: &mut Suggestion, tool: &ToolModels) {
                 "{task} → {} fits{effort_note}, but every response re-reads {tokens} tokens of history. Compact now: the answers that follow read far less.",
                 s.pick.name
             );
-            if s.harness == Harness::Claude {
-                s.steps.push("Run /compact".into());
-                let mut copy = "/compact".to_string();
-                if !effort_note.is_empty() {
-                    if let Some(e) = &s.pick.effort {
-                        s.steps.push(format!("Run /effort {e}"));
-                        copy = format!("{copy}\n/effort {e}");
-                    }
-                }
-                s.copy = Some(copy);
-            } else {
-                s.steps.push(
-                    "Run `samekit handoff` in the project folder (it copies a resume prompt)"
-                        .into(),
-                );
-                s.steps.push(format!(
-                    "Open a new {} chat on {pick} and paste the prompt",
-                    s.harness_name
-                ));
-                s.copy = Some("samekit handoff".into());
+            compact_step(s);
+            if effort_note.is_empty() {
+                s.copy = Some("/compact".into());
+            } else if let Some(e) = s.pick.effort.clone() {
+                effort_steps(s, &e);
+                s.copy = Some(match s.copy.take() {
+                    Some(c) => format!("/compact\n{c}"),
+                    None => "/compact".into(),
+                });
             }
         }
         Lever::Delegate => {
@@ -525,6 +522,19 @@ fn instructions(s: &mut Suggestion, tool: &ToolModels) {
             delegate_steps(s, tool, &current);
         }
     }
+}
+
+/// Every tool optimize covers has `/compact`; Antigravity's needs a recent version.
+fn compact_step(s: &mut Suggestion) {
+    s.steps.push(match s.harness {
+        Harness::Antigravity | Harness::Gemini => {
+            "Run /compact (Antigravity app 2.21.0 or CLI 1.2.15 and later)".into()
+        }
+        Harness::Cursor => {
+            "Run /compact (add what to keep, e.g. /compact keep the auth details)".into()
+        }
+        _ => "Run /compact".into(),
+    });
 }
 
 fn effort_steps(s: &mut Suggestion, effort: &str) {

@@ -17,9 +17,9 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - **stay** when the current model and effort fit;
   - **change effort** when the model is right ("Opus 5.5 is right, at high effort; you're on medium");
   - **switch in place** in a short chat (under 40K tokens), with the exact commands (`/model haiku`, `/effort low` in Claude Code);
-  - **compact, then switch** in a long Claude Code chat, so the new model re-reads almost nothing;
-  - **start fresh with a handoff summary** in a long chat in other tools;
-  - **compact now** when the model fits but the chat is past 150K tokens, since every response re-reads the whole history (on one Mac's last 30 days of Claude Code, compacting at 150K would have cut the tokens read by about 80%); in other tools, start fresh with a summary;
+  - **compact, then switch** in a long chat, so the new model re-reads almost nothing (`/compact` works in Claude Code, Codex, Antigravity 2.21.0+ and Grok Build);
+  - **start fresh with a handoff summary** in a long Grok Build chat, where switching mid-chat isn't confirmed;
+  - **compact now** when the model fits but the chat is past 150K tokens, since every response re-reads the whole history (on one Mac's last 30 days of Claude Code, compacting at 150K would have cut the tokens read by about 80%);
   - **delegate** in a long chat on a strong model that keeps doing light work: keep it in charge and send the searching to a light subagent (a sentence to paste), or pick Orchestrator in Antigravity.
   - A tip when Claude Code's default is a 1M-context model such as `opus[1m]`, which lets chats grow far past 200K before they compact.
   - The command or sentence is copied to the clipboard (`--no-clipboard` to skip). `--why` shows the signals behind the suggestion, `--session <id>` looks at another session, and `--json` gives machine-readable output.

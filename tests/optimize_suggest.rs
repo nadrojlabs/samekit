@@ -177,9 +177,66 @@ fn a_long_chat_elsewhere_starts_fresh() {
     );
     let s = suggest(&d, &agy).unwrap();
     assert_eq!(s.pick.label(), "Gemini 4 Hydrogen (high)");
+    // Same vendor: Antigravity has /compact too, so compact, then switch.
+    assert_eq!(s.lever, Lever::CompactThenSwitch);
+    assert!(
+        s.steps[0].starts_with("Run /compact (Antigravity app 2.21.0"),
+        "{:?}",
+        s.steps
+    );
+    assert!(
+        s.steps[1].contains("Gemini 4 Hydrogen (High)"),
+        "{:?}",
+        s.steps
+    );
+    assert_eq!(s.copy.as_deref(), Some("/compact"));
+
+    // Grok Build: a mid-chat switch isn't confirmed, so start fresh.
+    let grok = tool(Harness::Cursor, &[("grok-4.5", &[]), ("grok-4.7", &[])]);
+    let mut d = session(
+        Harness::Cursor,
+        "grok-4.5",
+        "",
+        200_000,
+        "Implement the export feature",
+    );
+    for i in 0..3 {
+        d.edits.push(samekit::handoff::digest::Edit {
+            path: format!("/w/src/f{i}.ts").into(),
+            at: Some(T0 + 61),
+        });
+    }
+    turns(&mut d, 4, &["edit_file"], "grok-4.5", "medium", 200_000);
+    let s = suggest(&d, &grok).unwrap();
+    assert_eq!(s.pick.model, "grok-4.7");
     assert_eq!(s.lever, Lever::FreshChat);
     assert!(s.steps[0].contains("samekit handoff"));
     assert_eq!(s.copy.as_deref(), Some("samekit handoff"));
+
+    // Codex compacts, then switches, too.
+    let codex = tool(
+        Harness::Codex,
+        &[
+            ("gpt-6-luna", &["low", "medium"]),
+            ("gpt-6-sol", &["low", "medium"]),
+        ],
+    );
+    let mut d = session(
+        Harness::Codex,
+        "gpt-6-sol",
+        "medium",
+        120_000,
+        "Rename the config flag",
+    );
+    d.edits.push(samekit::handoff::digest::Edit {
+        path: "/w/src/config.rs".into(),
+        at: Some(T0 + 61),
+    });
+    turns(&mut d, 3, &["apply_patch"], "gpt-6-sol", "medium", 120_000);
+    let s = suggest(&d, &codex).unwrap();
+    assert_eq!(s.pick.model, "gpt-6-luna");
+    assert_eq!(s.lever, Lever::CompactThenSwitch);
+    assert_eq!(s.steps[0], "Run /compact");
 }
 
 #[test]
@@ -364,7 +421,7 @@ fn a_long_chat_on_the_right_model_compacts_now() {
     assert_eq!(s.lever, Lever::Stay);
     assert!(s.tips.is_empty(), "the 1M tip only for long chats");
 
-    // Other tools start fresh with a summary.
+    // Other tools compact too.
     let agy = tool(
         Harness::Antigravity,
         &[("gemini-4-neon", &["low", "medium", "high"])],
@@ -380,5 +437,6 @@ fn a_long_chat_on_the_right_model_compacts_now() {
     d.turns.last_mut().unwrap().effort = Some("high".into());
     let s = suggest(&d, &agy).unwrap();
     assert_eq!(s.lever, Lever::Compact);
-    assert!(s.steps[0].contains("samekit handoff"));
+    assert!(s.steps[0].starts_with("Run /compact"), "{:?}", s.steps);
+    assert_eq!(s.copy.as_deref(), Some("/compact"));
 }

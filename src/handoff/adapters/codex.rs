@@ -13,7 +13,7 @@ use super::{
     SessionAdapter,
 };
 use crate::handoff::digest::{
-    parse_utc_timestamp, Command, Edit, Msg, RateLimit, SessionDigest, SessionRef,
+    parse_utc_timestamp, Command, Edit, Msg, RateLimit, SessionDigest, SessionRef, TurnRecord,
 };
 use crate::model::Harness;
 use anyhow::{Context, Result};
@@ -97,6 +97,16 @@ impl SessionAdapter for CodexAdapter {
     }
 }
 
+/// What the agent did since the last usage event. Codex writes a `token_count` event after
+/// each model step, once that step's tool calls have finished, so the work in between belongs
+/// to the step the event reports.
+#[derive(Default)]
+struct Activity {
+    tools: Vec<String>,
+    edits: u32,
+    failed_commands: u32,
+}
+
 /// Parses a Codex rollout file. Public for fixture tests.
 pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
     let mut d = SessionDigest::new(Harness::Codex, session_id);
@@ -105,6 +115,9 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
     let mut items = 0usize;
     let mut legacy = 0usize;
     let mut commentary: Option<String> = None;
+    let mut effort: Option<String> = None;
+    let mut activity = Activity::default();
+    let mut last_total: Option<Value> = None;
 
     for line in reader.split(b'\n') {
         let line = line.context("Failed to read rollout")?;
@@ -131,6 +144,9 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                 if let Some(m) = str_field(payload, "model") {
                     d.model = Some(m);
                 }
+                if let Some(e) = str_field(payload, "effort").filter(|e| !e.is_empty()) {
+                    effort = Some(e);
+                }
             }
             ("event_msg", "thread_settings_applied") => {
                 if let Some(m) = payload
@@ -155,6 +171,33 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                 }
                 if let Some(rl) = rate_limit(payload.get("rate_limits").unwrap_or(&Value::Null)) {
                     d.rate_limit = Some(rl);
+                }
+                // Rate-limit refreshes repeat the last usage; count a step only when the
+                // running total moves.
+                let total = info.get("total_token_usage").cloned();
+                if let Some(last) = info.get("last_token_usage").filter(|u| u.is_object()) {
+                    if total.is_none() || total != last_total {
+                        let n = |k: &str| last.get(k).and_then(Value::as_u64).unwrap_or(0);
+                        let cached = n("cached_input_tokens");
+                        let done = std::mem::take(&mut activity);
+                        d.turns.push(TurnRecord {
+                            at,
+                            model: d.model.clone(),
+                            effort: effort.clone(),
+                            // OpenAI counts cached input inside `input_tokens`.
+                            input: n("input_tokens").saturating_sub(cached),
+                            cache_write: n("cache_write_input_tokens"),
+                            cache_read: cached,
+                            output: n("output_tokens"),
+                            tools: done.tools,
+                            edits: done.edits,
+                            failed_commands: done.failed_commands,
+                            subagent: false,
+                        });
+                    }
+                }
+                if total.is_some() {
+                    last_total = total;
                 }
             }
             ("event_msg", "item_completed") => {
@@ -182,6 +225,8 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                             continue;
                         }
                         let changes = item.get("changes").and_then(Value::as_object);
+                        activity.tools.push("FileChange".to_string());
+                        activity.edits += changes.map_or(0, |c| c.len() as u32);
                         for path in changes.into_iter().flat_map(|c| c.keys()) {
                             let path = PathBuf::from(path);
                             let path = match &d.launch_dir {
@@ -206,15 +251,22 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                         {
                             tail = "(declined)".to_string();
                         }
+                        let error = is_rejected(item) || exit_code.is_some_and(|c| c != 0);
+                        activity.tools.push("CommandExecution".to_string());
+                        activity.failed_commands += u32::from(error);
                         d.commands.push(Command {
                             cmd: command_line(item.get("command").unwrap_or(&Value::Null)),
                             output_tail: tail,
-                            error: is_rejected(item) || exit_code.is_some_and(|c| c != 0),
+                            error,
                             exit_code,
                             no_result: false,
                         });
                     }
-                    other if OTHER_ITEMS.contains(&other) => {}
+                    other if OTHER_ITEMS.contains(&other) => {
+                        if !matches!(other, "Reasoning" | "ContextCompaction" | "Error") {
+                            activity.tools.push(other.to_string());
+                        }
+                    }
                     other => warn_once(&mut warnings, format!("unknown item type `{other}`")),
                 }
             }

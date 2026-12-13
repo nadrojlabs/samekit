@@ -57,6 +57,51 @@ pub struct RateLimit {
     pub plan: Option<String>,
 }
 
+/// One model response: what it cost in tokens and what it did. Feeds `samekit optimize`
+/// (per-task token use), not the handoff output.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TurnRecord {
+    /// Unix seconds, when the log records it.
+    pub at: Option<u64>,
+    /// Model id without any effort suffix, e.g. `claude-opus-5-5`, `gemini-4-neon`.
+    pub model: Option<String>,
+    /// Effort level in use for this response, when the log records it.
+    pub effort: Option<String>,
+    /// Input tokens read without the cache.
+    pub input: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+    /// Output tokens, reasoning included where the harness counts it there.
+    pub output: u64,
+    /// Tools the response called, in order.
+    pub tools: Vec<String>,
+    /// Files edited by this response's tool calls.
+    pub edits: u32,
+    /// Commands from this response that failed.
+    pub failed_commands: u32,
+    /// True for a subagent's response rather than the main chat's.
+    pub subagent: bool,
+}
+
+impl TurnRecord {
+    /// Everything the model read for this response: uncached, cache writes and cache reads.
+    pub fn context(&self) -> u64 {
+        self.input + self.cache_write + self.cache_read
+    }
+}
+
+/// Splits a trailing effort level off a model id: `gemini-4-neon-high` becomes
+/// (`gemini-4-neon`, `high`). Ids without a known suffix come back unchanged.
+pub fn split_effort(model: &str) -> (String, Option<String>) {
+    const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+    match model.rsplit_once('-') {
+        Some((base, level)) if !base.is_empty() && LEVELS.contains(&level) => {
+            (base.to_string(), Some(level.to_string()))
+        }
+        _ => (model.to_string(), None),
+    }
+}
+
 /// Everything a handoff needs from one session, whatever harness it came from.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionDigest {
@@ -83,6 +128,8 @@ pub struct SessionDigest {
     pub harness_summary_note: Option<String>,
     /// Unknown event or tool types met while parsing. Never fatal.
     pub parser_warnings: Vec<String>,
+    /// One record per model response, in order. Empty where the harness records no usage.
+    pub turns: Vec<TurnRecord>,
 }
 
 impl SessionDigest {
@@ -106,6 +153,7 @@ impl SessionDigest {
             harness_summary: Vec::new(),
             harness_summary_note: None,
             parser_warnings: Vec::new(),
+            turns: Vec::new(),
         }
     }
 }
@@ -152,5 +200,27 @@ mod tests {
             Some(951_782_400)
         );
         assert_eq!(parse_utc_timestamp("not a date"), None);
+    }
+
+    #[test]
+    fn splits_effort_suffixes() {
+        assert_eq!(
+            split_effort("gemini-4-neon-high"),
+            ("gemini-4-neon".to_string(), Some("high".to_string()))
+        );
+        assert_eq!(
+            split_effort("claude-opus-5-5-medium"),
+            ("claude-opus-5-5".to_string(), Some("medium".to_string()))
+        );
+        assert_eq!(
+            split_effort("gemini-4-hydrogen-xhigh").1.as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            split_effort("claude-opus-5-5"),
+            ("claude-opus-5-5".to_string(), None)
+        );
+        assert_eq!(split_effort("gemini-pro-orchestrator-neon").1, None);
+        assert_eq!(split_effort("high"), ("high".to_string(), None));
     }
 }

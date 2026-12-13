@@ -13,7 +13,9 @@ use super::{
     file_mentions, format_warnings, modified_secs, output_tail, unix_secs, warn_once,
     SessionAdapter,
 };
-use crate::handoff::digest::{parse_utc_timestamp, Command, Edit, Msg, SessionDigest, SessionRef};
+use crate::handoff::digest::{
+    parse_utc_timestamp, split_effort, Command, Edit, Msg, SessionDigest, SessionRef, TurnRecord,
+};
 use crate::model::Harness;
 use anyhow::{Context, Result};
 use regex::Regex;
@@ -222,6 +224,24 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                     d.model = Some(model.to_string());
                 }
                 let input = v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                // The model id carries the effort level as a suffix: `gemini-4-neon-high`.
+                let (model, effort) = match v.get("model").and_then(Value::as_str) {
+                    Some(m) if !m.is_empty() => {
+                        let (base, effort) = split_effort(m);
+                        (Some(base), effort)
+                    }
+                    _ => (None, None),
+                };
+                let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+                let mut turn = TurnRecord {
+                    at,
+                    model,
+                    effort,
+                    input, // uncached only; no cache-write field is recorded
+                    cache_read: n("cache_read_tokens"),
+                    output: n("output_tokens"),
+                    ..TurnRecord::default()
+                };
                 if input > 0 {
                     let cached = v
                         .get("cache_read_tokens")
@@ -240,7 +260,9 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                 {
                     let name = call.get("name").and_then(Value::as_str).unwrap_or("");
                     let args = call.get("args").unwrap_or(&Value::Null);
+                    turn.tools.push(name.to_string());
                     if let Some((_, key)) = EDIT_TOOLS.iter().find(|(tool, _)| *tool == name) {
+                        turn.edits += 1;
                         if let Some(p) = arg_str(args, key) {
                             d.edits.push(Edit {
                                 path: PathBuf::from(p),
@@ -264,6 +286,7 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                         queue.push_back(None);
                     }
                 }
+                d.turns.push(turn);
             }
             "GENERIC" => {
                 if let Some(Some(idx)) = queue.pop_front() {
@@ -271,6 +294,11 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                     cmd.exit_code = exit_code(content);
                     let failed = v.get("error").is_some_and(|e| !e.is_null() && e != "");
                     cmd.error = failed || cmd.exit_code.is_some_and(|c| c != 0);
+                    if cmd.error {
+                        if let Some(turn) = d.turns.last_mut() {
+                            turn.failed_commands += 1;
+                        }
+                    }
                     let output = content
                         .split_once("Command output:")
                         .map_or(content, |(_, o)| o);

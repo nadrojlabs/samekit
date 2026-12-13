@@ -11,7 +11,9 @@
 //! The database is opened read-only; Grok Build may be running and writing to it.
 
 use super::{format_warnings, output_tail, warn_once, SessionAdapter};
-use crate::handoff::digest::{parse_utc_timestamp, Command, Edit, Msg, SessionDigest, SessionRef};
+use crate::handoff::digest::{
+    parse_utc_timestamp, Command, Edit, Msg, SessionDigest, SessionRef, TurnRecord,
+};
 use crate::model::Harness;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -195,7 +197,26 @@ pub fn parse(
     for b in &parsed {
         let at = parse_utc_timestamp(created(b));
         let text = b.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        let tokens = |k: &str| {
+            b.pointer(&format!("/tokenCount/{k}"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        };
         if b.get("type").and_then(Value::as_i64) == Some(1) {
+            // One record per message you send; the agent's replies add to it. Grok Build
+            // stores the model per message, so a mid-chat switch shows here.
+            d.turns.push(TurnRecord {
+                at,
+                model: b
+                    .pointer("/modelInfo/modelName")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty() && *m != "default")
+                    .map(str::to_string)
+                    .or_else(|| d.model.clone()),
+                input: tokens("inputTokens"),
+                output: tokens("outputTokens"),
+                ..TurnRecord::default()
+            });
             if !text.is_empty() {
                 d.user_messages.push(Msg {
                     text: text.to_string(),
@@ -213,6 +234,13 @@ pub fn parse(
         }
         let tool = json_value(b.get("toolFormerData"));
         let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+        if let Some(turn) = d.turns.last_mut() {
+            turn.input += tokens("inputTokens");
+            turn.output += tokens("outputTokens");
+            if !name.is_empty() {
+                turn.tools.push(name.to_string());
+            }
+        }
         if name.is_empty() {
             if !text.is_empty() {
                 d.last_agent_message = Some(text.to_string());
@@ -232,6 +260,9 @@ pub fn parse(
                     _ => path,
                 };
                 d.edits.push(Edit { path, at });
+                if let Some(turn) = d.turns.last_mut() {
+                    turn.edits += 1;
+                }
             }
         } else if name.starts_with("run_terminal_command") {
             let output = result.get("output").and_then(Value::as_str).unwrap_or("");
@@ -244,6 +275,12 @@ pub fn parse(
             if tail.is_empty() && rejected {
                 tail = "(declined)".to_string();
             }
+            let error = tool.get("status").and_then(Value::as_str) == Some("error")
+                || rejected
+                || exit_code.is_some_and(|c| c != 0);
+            if let (true, Some(turn)) = (error, d.turns.last_mut()) {
+                turn.failed_commands += 1;
+            }
             d.commands.push(Command {
                 cmd: params
                     .get("command")
@@ -251,9 +288,7 @@ pub fn parse(
                     .unwrap_or("")
                     .to_string(),
                 output_tail: tail,
-                error: tool.get("status").and_then(Value::as_str) == Some("error")
-                    || rejected
-                    || exit_code.is_some_and(|c| c != 0),
+                error,
                 exit_code,
                 no_result: tool.get("result").is_none_or(Value::is_null),
             });

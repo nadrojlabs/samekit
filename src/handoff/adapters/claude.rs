@@ -10,7 +10,9 @@ use super::{
     file_mentions, format_warnings, modified_secs, output_tail, unix_secs, warn_once,
     SessionAdapter,
 };
-use crate::handoff::digest::{parse_utc_timestamp, Command, Edit, Msg, SessionDigest, SessionRef};
+use crate::handoff::digest::{
+    parse_utc_timestamp, Command, Edit, Msg, SessionDigest, SessionRef, TurnRecord,
+};
 use crate::model::Harness;
 use anyhow::{Context, Result};
 use regex::Regex;
@@ -148,6 +150,115 @@ struct Head {
     kind: Option<String>,
 }
 
+/// The effort level of an API request: `params.output_config.effort` on `api-request` lines,
+/// `message.output_config.effort` on `api-request-blob` lines. Typed, so serde skips the
+/// (large) rest of the line without building values.
+#[derive(Deserialize)]
+struct RequestLine {
+    params: Option<RequestBody>,
+    message: Option<RequestBody>,
+}
+
+#[derive(Deserialize)]
+struct RequestBody {
+    output_config: Option<OutputConfig>,
+}
+
+#[derive(Deserialize)]
+struct OutputConfig {
+    effort: Option<String>,
+}
+
+impl RequestLine {
+    fn effort(self) -> Option<String> {
+        self.params
+            .or(self.message)?
+            .output_config?
+            .effort
+            .filter(|e| !e.is_empty())
+    }
+}
+
+/// Per-turn bookkeeping while parsing.
+#[derive(Default)]
+struct Turns {
+    records: Vec<TurnRecord>,
+    /// API message id -> record index. Claude Code writes one line per content block, each
+    /// repeating the message's usage, so a message must be counted once.
+    by_message: HashMap<String, usize>,
+    /// Bash tool_use id -> record index, to count failed commands when results arrive.
+    by_command: HashMap<String, usize>,
+    /// Latest effort level seen on a request line.
+    effort: Option<String>,
+}
+
+impl Turns {
+    /// Records the usage and tool calls of one assistant line.
+    fn add(&mut self, line: &Value, subagent: bool) {
+        let message = line.get("message").unwrap_or(&Value::Null);
+        let Some(usage) = message.get("usage").filter(|u| u.is_object()) else {
+            return;
+        };
+        let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let idx = match id.as_ref().and_then(|id| self.by_message.get(id)) {
+            Some(&idx) => idx,
+            None => {
+                self.records.push(TurnRecord {
+                    at: line
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .and_then(parse_utc_timestamp),
+                    model: message
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .filter(|m| !m.is_empty() && !m.starts_with('<'))
+                        .map(str::to_string),
+                    effort: self.effort.clone(),
+                    subagent,
+                    ..TurnRecord::default()
+                });
+                let idx = self.records.len() - 1;
+                if let Some(id) = id {
+                    self.by_message.insert(id, idx);
+                }
+                idx
+            }
+        };
+        let rec = &mut self.records[idx];
+        // Same usage on every line of a message; the last line has the final output count.
+        rec.input = n("input_tokens");
+        rec.cache_write = n("cache_creation_input_tokens");
+        rec.cache_read = n("cache_read_input_tokens");
+        rec.output = n("output_tokens");
+        let content = message.get("content").and_then(Value::as_array);
+        for block in content.into_iter().flatten() {
+            if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                continue;
+            }
+            let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+            rec.tools.push(name.to_string());
+            if EDIT_TOOLS.contains(&name) {
+                rec.edits += 1;
+            } else if name == "Bash" {
+                if let Some(id) = block.get("id").and_then(Value::as_str) {
+                    self.by_command.insert(id.to_string(), idx);
+                }
+            }
+        }
+    }
+
+    /// Counts a failed command against the turn that ran it.
+    fn command_failed(&mut self, tool_use_id: &str) {
+        if let Some(&idx) = self.by_command.get(tool_use_id) {
+            self.records[idx].failed_commands += 1;
+        }
+    }
+}
+
 /// Parses a Claude Code session log. Public for fixture tests.
 pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
     let mut d = SessionDigest::new(Harness::Claude, session_id);
@@ -157,6 +268,7 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
     let mut since_compaction: Option<usize> = None;
     let (mut custom_title, mut ai_title) = (None, None);
     let mut conversation_lines = 0usize;
+    let mut turns = Turns::default();
 
     for line in reader.split(b'\n') {
         let line = line.context("Failed to read session log")?;
@@ -188,6 +300,15 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                 }
                 continue;
             }
+            "api-request" | "api-request-blob" => {
+                if let Some(effort) = serde_json::from_slice::<RequestLine>(&line)
+                    .ok()
+                    .and_then(RequestLine::effort)
+                {
+                    turns.effort = Some(effort);
+                }
+                continue;
+            }
             _ => continue,
         }
 
@@ -196,7 +317,11 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
             continue;
         };
         conversation_lines += 1;
-        if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        let sidechain = v.get("isSidechain").and_then(Value::as_bool) == Some(true);
+        if kind == "assistant" {
+            turns.add(&v, sidechain);
+        }
+        if sidechain {
             continue; // subagent turns
         }
         if d.launch_dir.is_none() {
@@ -259,6 +384,11 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
                 cmd.exit_code = exit_code(&output);
                 cmd.error = block.get("is_error").and_then(Value::as_bool) == Some(true)
                     || cmd.exit_code.is_some_and(|c| c != 0);
+                if cmd.error {
+                    if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
+                        turns.command_failed(id);
+                    }
+                }
                 cmd.output_tail = output_tail(strip_exit_line(&output), 3);
                 cmd.no_result = false;
             }
@@ -333,6 +463,7 @@ pub fn parse(reader: impl BufRead, session_id: &str) -> Result<SessionDigest> {
     }
 
     d.title = custom_title.or(ai_title);
+    d.turns = turns.records;
     d.harness_summary_note = since_compaction.map(|n| match n {
         0 => "written at the end of the session".to_string(),
         1 => "written 1 message before the end".to_string(),

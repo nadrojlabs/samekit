@@ -360,12 +360,20 @@ fn strip_effort_name(name: &str) -> String {
 
 /// Reads every source on this machine. `refresh` runs `agy models` even when its cache is fresh.
 pub fn gather(home: &Path, refresh: bool) -> Gathered {
+    gather_with(home, refresh, true)
+}
+
+/// Like [`gather`]; `agy` false skips Antigravity's own list (and its network call) when only
+/// another tool's models are needed.
+pub fn gather_with(home: &Path, refresh: bool, agy: bool) -> Gathered {
     let mut g = Gathered::default();
-    match agy_models(home, refresh) {
-        Ok(list) => {
-            g.account.insert(Harness::Antigravity, list);
+    if agy {
+        match agy_models(home, refresh) {
+            Ok(list) => {
+                g.account.insert(Harness::Antigravity, list);
+            }
+            Err(note) => g.notes.entry(Harness::Antigravity).or_default().push(note),
         }
-        Err(note) => g.notes.entry(Harness::Antigravity).or_default().push(note),
     }
     let codex = codex_cache(home);
     if !codex.is_empty() {

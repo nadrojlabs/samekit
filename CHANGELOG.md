@@ -13,11 +13,23 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - It reads the tools turned on in `samekit harness handoff` and says which ones it left out. `--tool` reads one of them anyway.
   - Totals are in tokens, not dollars, because subscriptions are what it optimizes.
   - Grok Build's logs name the model but record no token counts, so its chats are counted but not measured.
+- **`samekit optimize`**: the best fit for the session in the current folder, on the command line. It names the task from the recent stretch of the chat, picks the lightest model you have that fits it, with its effort level, then the lever that saves the most:
+  - **stay** when the current model and effort fit;
+  - **change effort** when the model is right ("Opus 5.5 is right, at high effort; you're on medium");
+  - **switch in place** in a short chat (under 40K tokens), with the exact commands (`/model haiku`, `/effort low` in Claude Code);
+  - **compact, then switch** in a long chat, so the new model re-reads almost nothing (`/compact` works in Claude Code, Codex, Antigravity 2.21.0+ and Grok Build);
+  - **start fresh with a handoff summary** in a long Grok Build chat, where switching mid-chat isn't confirmed;
+  - **compact now** when the model fits but the chat is past 150K tokens, since every response re-reads the whole history (on one Mac's last 30 days of Claude Code, compacting at 150K would have cut the tokens read by about 80%);
+  - **delegate** in a long chat on a strong model that keeps doing light work: keep it in charge and send the searching to a light subagent (a sentence to paste), or pick Orchestrator in Antigravity.
+  - A tip when Claude Code's default is a 1M-context model such as `opus[1m]`, which lets chats grow far past 200K before they compact.
+  - The command or sentence is copied to the clipboard (`--no-clipboard` to skip). `--why` shows the signals behind the suggestion, `--session <id>` looks at another session, and `--json` gives machine-readable output.
+  - `samekit optimize "<what you're about to do>"` names the task type and the pick in each tool you have, marking a model as "closest you have" when your plan lacks the one that fits (for example Luna on a free Codex plan).
+  - Suggestions only: nothing is changed.
 - **`samekit optimize --models`**: the models each tool lets you pick on this machine, placed on their vendor's ladder from light to heavy (Haiku → Sonnet → Opus → Fable, Luna → Terra → Sol → Astra, Flash → Hydrogen → Neon → Carbon, Grok 4.5 → 4.7), with the effort levels each offers and the default for new chats.
   - Each tool's own list for your account comes first: Antigravity's `agy models` (cached for a day; `--refresh` asks again) and Codex's model cache. So a free Codex account shows only Luna, and a work machine with a paid plan shows every GPT model.
   - Then models seen in your logs, the tools' settings, T3 Code's catalog and the built-in plan tables, each labeled with its source.
   - A wrong guess can be fixed per machine in `~/.samekit/optimize.toml` (`[models.codex]` with `add` and `remove`).
-  - `--json` gives machine-readable output. Plain `samekit optimize` says suggestions come in a later release.
+  - `--json` gives machine-readable output.
 - **Handoffs keep every short message you sent.** Rules and corrections you give mid-chat ("don't touch the tests") are usually short, and handoffs used to keep only your first, last and 5 most recent messages. Now every message up to 300 characters is kept in order, along with the 5 most recent longer ones; acknowledgments like "ok" are left out. When the 2.5K-token budget is tight, long messages go first, and short ones are only trimmed after files edited elsewhere and older commands. The last 3 commands are always kept.
 - **Handoffs point to the full transcript.** A "Full history" line gives the path of the session's own log, so the next agent can search it for detail instead of relying on the summary alone.
 - **Handoffs link back when you switch back.** samekit now keeps a small local record of each handoff (`~/.samekit/handoff-history.json`: session id, tool, project, time and log path, never message text). When you hand off from a chat that itself started from a handoff, the new handoff says which session it continues and when, points to that session's log, and takes the original ask from it. If you return to the earlier chat, it already has everything before the handoff and only needs what happened since.

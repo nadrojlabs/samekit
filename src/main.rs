@@ -118,6 +118,22 @@ enum Commands {
         warnings: bool,
     },
 
+    /// Show where your AI subscriptions' tokens went, by task type, tool and model (local logs, no LLM)
+    Usage {
+        /// How many days back to look
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=365))]
+        days: u64,
+        /// Only sessions started in this folder or below it
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// Only this harness (claude, codex, antigravity, grok)
+        #[arg(long, value_name = "HARNESS")]
+        tool: Option<Harness>,
+        /// Split tokens into input, cache writes, cache reads and output
+        #[arg(long)]
+        detail: bool,
+    },
+
     /// Watch harness folders and sync automatically in the background
     Watch {
         /// Remote Git poll interval in seconds
@@ -577,6 +593,33 @@ fn main() -> Result<()> {
                     no_clipboard,
                     cli.json,
                 )?;
+            }
+        }
+
+        Commands::Usage {
+            days,
+            project,
+            tool,
+            detail,
+        } => {
+            let machine = load_machine_config(&paths.machine_config).ok();
+            let harnesses = machine
+                .as_ref()
+                .map(|m| m.handoff_harnesses.clone())
+                .unwrap_or_default();
+            let project = project.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+            let report =
+                samekit::optimize::usage::collect(&samekit::optimize::usage::UsageOptions {
+                    home: paths.home.clone(),
+                    harnesses,
+                    days,
+                    project,
+                    tool,
+                });
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", samekit::optimize::usage::render(&report, detail));
             }
         }
 

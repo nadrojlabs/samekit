@@ -2,6 +2,19 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## 0.3.0
+
+The first part of **samekit optimize**, which makes your AI subscriptions last longer by matching the model, effort level and context size to each task. This release shows where your plan's tokens go today; suggestions come in later releases. See [docs/specs/optimize.md](docs/specs/optimize.md).
+
+### Added
+
+- **`samekit usage`**: where your subscriptions' tokens went over the last 30 days, by task type (search and read, small edit, standard build, debug, plan or decide, writing for people) and by tool, model and effort level, with subagents shown apart. It reads the session logs already on your Mac, makes no model calls and sends nothing anywhere.
+  - `--days N` changes the period (1 to 365), `--project DIR` keeps only sessions started in that folder, `--tool NAME` keeps only one tool, `--detail` splits tokens into input, cache writes, cache reads and output, and `--json` gives machine-readable output.
+  - It reads the tools turned on in `samekit harness handoff` and says which ones it left out. `--tool` reads one of them anyway.
+  - Totals are in tokens, not dollars, because subscriptions are what it optimizes.
+  - Grok Build's logs name the model but record no token counts, so its chats are counted but not measured.
+- Session logs from Claude Code, Codex, Antigravity and Grok Build are now read response by response: model, effort level, tokens, tools used, edits and failed commands. A local classifier names the task type from those signals and the user's words.
+
 ## 0.2.3
 
 ### Fixed

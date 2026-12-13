@@ -19,6 +19,8 @@ Most developers bounce between Antigravity, Claude Code, Grok Build (formerly Cu
 
 When one harness runs out of tokens or hits a rate limit, **`samekit handoff`** passes the task to another. It builds the handoff from the session logs the harnesses already keep on your machine plus git, with no LLM and no tokens spent.
 
+To make your subscriptions last longer in the first place, **`samekit optimize`** suggests the lightest model, effort level and context size that fit the task you're on, and **`samekit usage`** shows where your plan's tokens went.
+
 ## What It Syncs
 
 | Harness | Skills | Global Rules | MCP Config | Notes |
@@ -41,6 +43,7 @@ No fragile symlinks. All non-SameKit notes, settings, and comments stay untouche
 - **Smart 401 OAuth probing**: Loopback MCP servers (`localhost`, `127.0.0.1`, `::1`) and public HTTP endpoints returning `2xx` sync silently. Only remote OAuth-gated servers returning `401` (such as Atlassian or Linear) raise a sign-in card with a harness-aware **Sign In** or **Open App** action.
 - **Two-way 3-way hash sync & conflict resolution**: Tracks SHA256 baselines per harness in `state.json`. Edit a skill in Grok Build, Claude Code, or Antigravity and SameKit propagates it cleanly; divergent edits pause as an explicit conflict so you can pick the winner.
 - **Zero-token handoffs between harnesses (`samekit handoff`)**: Hit a limit in Claude Code? Hand the task to Codex CLI, Antigravity, or Grok Build in one command or one click. SameKit reads the session logs already on your machine, writes `.samekit/handoff.md`, and copies a resume prompt to paste into the next harness. Warns before a session's context or rate limit runs out. See [Hand Off Between Harnesses](#hand-off-between-harnesses).
+- **Make your AI subscriptions last longer (`samekit optimize`, `samekit usage`)**: See where your plan's tokens went by task type, tool and model, and get a suggestion for the session you're in: a lighter model, a different effort level, compacting a long chat, or sending searches to a light subagent, with the exact steps for each tool. It learns from your choices, shows in the menu bar and Claude Code's status line, and can keep a project's setup tuned with opt-in Autopilot. See [Optimize Your Subscriptions](#optimize-your-subscriptions).
 - **Per-harness toggles, bulk moves, and machine-local ignores**: Enable or pause individual harnesses per machine (`samekit harness set`), bulk-move entire categories (`samekit move-all skills shared`), filter imports (`samekit import --only mcps`), or leave specific items unmanaged (`samekit ignore add`).
 
 ## Install (1 command, automatic setup)
@@ -160,6 +163,49 @@ When run inside Claude Code or Codex CLI, `samekit handoff` skips the session it
 
 Warnings trigger at 85% of a session's context window and 80% of a Codex rate limit. To change them, set `handoff_context_warn_percent` and `handoff_rate_limit_warn_percent` in `~/.samekit/machine.toml`.
 
+## Optimize Your Subscriptions
+
+Most people pick one strong model and use it for everything, including searches and small edits a light model handles just as well. Long chats cost more than they look: every response re-reads the whole history. `samekit optimize` reads the same local session logs as handoff and suggests what fits.
+
+```bash
+samekit usage                 # where your plan's tokens went in the last 30 days
+samekit optimize              # the best fit for the session in this folder
+```
+
+`samekit usage` totals tokens by task type (search and read, small edit, standard build, debug, plan or decide, writing for people) and by tool, model and effort level. It counts in tokens, not dollars, because subscriptions are what it optimizes.
+
+`samekit optimize` names the task from the recent stretch of the chat, picks the lightest model you have that fits it, and gives one suggestion with the exact steps in that tool. It copies the command to the clipboard:
+
+- **stay** when the current model and effort fit
+- **change effort** when the model is right but the effort isn't
+- **switch in place** in a short chat (`/model haiku` in Claude Code)
+- **compact, then switch** in a long chat, so the new model re-reads almost nothing
+- **compact now** when the model fits but the chat is past 150K tokens
+- **delegate** when a strong model keeps doing light work: send the searching to a light subagent
+- **start fresh with a handoff summary** where switching mid-chat isn't possible
+
+It only suggests; nothing changes unless you act on it. Suggestions also show:
+
+- **In the menu bar**, with a notification when a heavy model has spent a long run on light work.
+- **In Claude Code's status line**, after your own (`samekit optimize statusline on`).
+- **For T3 Code threads**, with T3's own steps.
+
+**It learns from you.** If you keep picking another model over a suggestion, that model becomes the suggestion. A model whose warning signs stand out for a task type stops being suggested for it, and the suggestion says why. Warning signs are failed commands, redone edits, switching up right after, and your corrections.
+
+**Autopilot** (opt-in, per project) keeps Claude Code's setup matched to how you work there, from the next chat on. It can write a searcher subagent on a light model plus one marked line in `CLAUDE.md`, and set the default model for new chats when most of the work is standard building. Each change needs enough history first, every file is backed up, every change is logged with its reason, and `off` undoes all of it. For Antigravity it suggests Orchestrator.
+
+```bash
+samekit optimize "write unit tests for the parser"   # the pick for a task, in each tool you have
+samekit optimize --models                          # models each tool lets you pick, light to heavy
+samekit optimize --why                             # the signals behind the suggestion
+samekit optimize statusline on                     # suggestions in Claude Code's status line
+samekit optimize learned                           # what it has learned from your choices
+samekit optimize autopilot on --dry-run            # what Autopilot would change in this project
+samekit optimize autopilot on | off | status
+```
+
+Everything stays on your machine: samekit stores counts, model names and task types, never message text.
+
 ## Directory Layout (`~/.samekit/`)
 
 ```text
@@ -167,6 +213,9 @@ Warnings trigger at 85% of a session's context window and 80% of a Codex rate li
 ├── machine.toml           # Local only: active profiles, harness toggles, handoff settings, ignored items, Git remote
 ├── state.json             # Local only: 3-way SHA256 baselines per harness
 ├── backups/               # Automatic local snapshots before any harness config write
+├── optimize-history.json  # Local only: what optimize learned (counts, model names, task types)
+├── optimize-autopilot.json, optimize-autopilot.log  # Autopilot's projects, changes and reasons
+├── optimize.toml          # Optional: fix a tool's model list by hand
 ├── local-profiles/        # Never pushed to Git (syncs across all harnesses on this machine)
 │   ├── work/              # Company skills, rules, and MCPs stay strictly local
 │   └── personal/          # Local by default; opt into Git in 1 click for multi-machine sync
@@ -205,6 +254,12 @@ samekit harness set <harnesses...> | auto
 samekit harness handoff [<harnesses...> | --all]
 samekit handoff [--stdout] [--no-clipboard] [--from <harness>] [--session <id>] [--json]
 samekit handoff --list [--limit 10] | --check | --warnings
+samekit usage [--days 30] [--project <dir>] [--tool <harness>] [--detail] [--json]
+samekit optimize ["<task>"] [--why] [--session <id>] [--no-clipboard] [--refresh] [--json]
+samekit optimize --models | --live [--hours 2]
+samekit optimize statusline on|off|status [--tool claude|antigravity]
+samekit optimize learned [--refresh | --reset]
+samekit optimize autopilot on|off|status|run [--project <dir>] [--dry-run]
 samekit ack-oauth <harness> <server>
 ```
 
@@ -226,6 +281,9 @@ Features in the menu bar popover:
 - **Library tab**: pinned `All | Skills | Rules | MCPs` filters, bulk `All to shared / All to <local>` buttons, live search, one-click inline `shared | <local>` row toggles, and machine-local ignore/restore
 - **Hand off tab**: recent sessions across harnesses with one-click **Hand off** (writes `.samekit/handoff.md` and copies the resume prompt), a confirmation banner with **Show file**, and **Hand off from** checkboxes
 - **Limit warnings**: when a session nears its context window or a harness nears its rate limit, a card appears under **Needs attention** with a **Hand off** button, the menu bar icon shows a badge, and macOS sends a notification
+- **Suggestions**: one card per recently active session that has something to change, with **Copy** (the command or sentence), **Why?** and **Dismiss**, plus a notification when a heavy model has spent a long run on light work
+- **Usage tab**: tokens by task type and by tool and model for 7, 30 or 90 days
+- **Autopilot**: each project's current setup with a one-click **Turn off** that undoes its changes
 - **Needs attention cards**: conflict winner picker, inline Keychain `SecureField` entry for missing secrets, and harness-aware **Sign In** / **Open App** buttons with one-click dismiss
 
 ## Contributing

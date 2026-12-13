@@ -2,6 +2,7 @@
 
 - **From:** Codex CLI — `0b0b0b0b-1111-7222-8333-444444444444` — Rate limit uploads
 - **Project:** `~/code/app`
+- **Full history:** `~/.codex/sessions/2026/12/03/rollout-2026-12-03T10-00-00-0b0b0b0b-1111-7222-8333-444444444444.jsonl` (Codex CLI's log, JSON lines). Search it when you need detail instead of reading it all.
 - **Also touched:** `~/code/design-tokens`
 - **Branch:** `main`
 - **Context at end:** ~64,500 tokens (gpt-6-codex, 23% of 272,000)

@@ -13,6 +13,11 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - It reads the tools turned on in `samekit harness handoff` and says which ones it left out. `--tool` reads one of them anyway.
   - Totals are in tokens, not dollars, because subscriptions are what it optimizes.
   - Grok Build's logs name the model but record no token counts, so its chats are counted but not measured.
+- **Handoffs keep every short message you sent.** Rules and corrections you give mid-chat ("don't touch the tests") are usually short, and handoffs used to keep only your first, last and 5 most recent messages. Now every message up to 300 characters is kept in order, along with the 5 most recent longer ones; acknowledgments like "ok" are left out. When the 2.5K-token budget is tight, long messages go first, and short ones are only trimmed after files edited elsewhere and older commands. The last 3 commands are always kept.
+- **Handoffs point to the full transcript.** A "Full history" line gives the path of the session's own log, so the next agent can search it for detail instead of relying on the summary alone.
+- **Handoffs link back when you switch back.** samekit now keeps a small local record of each handoff (`~/.samekit/handoff-history.json`: session id, tool, project, time and log path, never message text). When you hand off from a chat that itself started from a handoff, the new handoff says which session it continues and when, points to that session's log, and takes the original ask from it. If you return to the earlier chat, it already has everything before the handoff and only needs what happened since.
+- A handoff that starts from a pasted resume prompt, or a whole pasted handoff, no longer shows that text as "Original ask".
+- The "Last N commands" heading in a handoff now counts the commands actually shown after trimming.
 - Session logs from Claude Code, Codex, Antigravity and Grok Build are now read response by response: model, effort level, tokens, tools used, edits and failed commands. A local classifier names the task type from those signals and the user's words.
 
 ## 0.2.3

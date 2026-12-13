@@ -375,3 +375,85 @@ fn grok_session_handoff_matches_golden() {
     }
     assert_eq!(got, fs::read_to_string(&golden).unwrap());
 }
+
+/// A chat that starts from a handoff links back to the session it continues: a "Continues"
+/// line, the earlier log, and the earlier session's original ask.
+#[test]
+fn a_chat_started_from_a_handoff_links_back() {
+    let (_tmp, home, repo) = setup();
+    fs::create_dir_all(home.join("code/shared-lib/.git")).unwrap();
+    let sample = include_str!("fixtures/handoff/claude/session.jsonl")
+        .replace("{{HOME}}", &home.display().to_string())
+        .replace("{{PROJECT}}", &repo.display().to_string());
+    let sessions = home.join(".claude/projects/-encoded-uploader");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join("11111111-2222-3333-4444-555555555555.jsonl"),
+        sample,
+    )
+    .unwrap();
+
+    // First handoff: from the original session. It links to nothing and is recorded.
+    let first = build_handoff(&options(repo.clone(), &home)).unwrap();
+    assert!(first.continues.is_none());
+    assert!(!first.markdown.contains("**Continues:**"));
+    let records = samekit::handoff::history::load(&home);
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].session_id,
+        "11111111-2222-3333-4444-555555555555"
+    );
+
+    // A new chat starts with the resume prompt, then works on.
+    let id = "99999999-8888-7777-6666-555555555555";
+    let cwd = repo.display().to_string();
+    let line = |kind: &str, n: u32, message: serde_json::Value| {
+        serde_json::json!({"type": kind, "isSidechain": false, "cwd": cwd, "sessionId": id,
+                           "timestamp": format!("2099-01-01T00:00:{n:02}.000Z"),
+                           "uuid": format!("x{n}"), "message": message})
+        .to_string()
+    };
+    let log = [
+        line(
+            "user",
+            1,
+            serde_json::json!({"role": "user", "content": first.resume_prompt}),
+        ),
+        line(
+            "assistant",
+            2,
+            serde_json::json!({"id": "a1", "role": "assistant", "model": "claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "Read it. Next: the retry cap."}]}),
+        ),
+        line(
+            "user",
+            3,
+            serde_json::json!({"role": "user", "content": "cap the delay at 10 s, not 30"}),
+        ),
+    ]
+    .join("\n");
+    fs::write(sessions.join(format!("{id}.jsonl")), log + "\n").unwrap();
+
+    let mut opts = options(repo.clone(), &home);
+    opts.select.session = Some(id.into());
+    let second = build_handoff(&opts).unwrap();
+    let c = second.continues.as_ref().expect("links back");
+    assert_eq!(c.session_id, "11111111-2222-3333-4444-555555555555");
+    let md = &second.markdown;
+    assert!(md.contains(
+        "- **Continues:** Claude Code session `11111111-2222-3333-4444-555555555555`, handed off "
+    ), "{md}");
+    assert!(md.contains("Its log: `~/.claude/projects/-encoded-uploader/11111111-2222-3333-4444-555555555555.jsonl`."), "{md}");
+    assert!(
+        md.contains("- **Original ask** (from the earlier Claude Code session): Add a retry loop"),
+        "{md}"
+    );
+    assert!(
+        md.contains("  - cap the delay at 10 s, not 30")
+            || md.contains("**Your last message:** cap the delay at 10 s, not 30"),
+        "{md}"
+    );
+    let goal = &md[md.find("## Goal").unwrap()..md.find("## Resume prompt").unwrap()];
+    assert!(!goal.contains("You are picking up work"), "{goal}");
+    assert_eq!(samekit::handoff::history::load(&home).len(), 2);
+}

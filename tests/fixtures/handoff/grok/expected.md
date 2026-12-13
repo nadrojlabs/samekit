@@ -2,6 +2,7 @@
 
 - **From:** Grok Build — `c0c0c0c0-1111-4222-8333-444444444444` — Fix flaky upload test
 - **Project:** `~/code/app`
+- **Full history:** `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` (Grok Build's log, a SQLite database; this chat is `c0c0c0c0-1111-4222-8333-444444444444`). Query it with `sqlite3` when you need detail instead of reading it all.
 - **Also touched:** `~/code/shared-config`
 - **Branch:** `main`
 - **Context at end:** ~97,800 tokens (grok-4.7-fast, 38% of 256,000)

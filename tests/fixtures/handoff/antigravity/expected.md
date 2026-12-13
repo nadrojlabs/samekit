@@ -2,6 +2,7 @@
 
 - **From:** Antigravity — `aaaaaaaa-1111-2222-3333-444444444444` — Dark mode "toggle"
 - **Project:** `~/code/app`
+- **Full history:** `~/.gemini/antigravity/brain/aaaaaaaa-1111-2222-3333-444444444444/.system_generated/logs/transcript_full.jsonl` (Antigravity's log, JSON lines). Search it when you need detail instead of reading it all.
 - **Also touched:** `~/code/design-tokens`
 - **Branch:** `main`
 - **Context at end:** ~43,500 tokens (gemini-4-pro, 4% of an estimated 1,048,576)

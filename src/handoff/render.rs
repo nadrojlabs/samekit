@@ -4,7 +4,9 @@ use super::digest::SessionDigest;
 use super::gitstate::GitState;
 use super::project::{ProjectInference, Scratch};
 use super::redact::{is_sensitive_file, Redactor};
+use crate::model::Harness;
 use regex::Regex;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -12,8 +14,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// About 2.5k tokens at ~4 characters per token.
 pub const MAX_CHARS: usize = 10_000;
+/// Long messages kept besides the original ask and the last message.
 const RECENT_REQUESTS: usize = 5;
+/// User messages up to this many characters are all kept: corrections and rules set mid-chat
+/// ("don't touch the tests") are usually short.
+const SHORT_MESSAGE: usize = 300;
 const MAX_COMMANDS: usize = 8;
+/// Commands never trimmed, however tight the budget.
+const KEEP_LAST_COMMANDS: usize = 3;
 const MAX_FILES_IN_PROJECT: usize = 15;
 const MAX_FILES_ELSEWHERE: usize = 8;
 const MAX_STATUS_LINES: usize = 15;
@@ -36,7 +44,23 @@ pub struct RenderInput<'a> {
     /// Where the project lived when the session ran, if it has moved since. The session's
     /// edits are already mapped to the current folder.
     pub moved_from: Option<&'a Path>,
+    /// The session's own log, so the next agent can search the full history.
+    pub transcript: Option<&'a Path>,
+    /// The earlier session this one started from a handoff of, if any.
+    pub continues: Option<&'a Continues>,
     pub generated_at: SystemTime,
+}
+
+/// The session a chat continues: it started from a handoff of that session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Continues {
+    pub harness: Harness,
+    pub session_id: String,
+    /// When the earlier handoff was made, in Unix seconds.
+    pub handed_off_at: u64,
+    pub transcript: Option<PathBuf>,
+    /// The earlier session's original ask, when its log can still be read.
+    pub original_ask: Option<String>,
 }
 
 /// A markdown section. Body lines can be dropped, oldest or least important first, to fit the budget.
@@ -50,6 +74,13 @@ struct Section {
     /// Lines at the start and end of the body that are never trimmed.
     keep_head: usize,
     keep_tail: usize,
+    /// Per body line: true for lines to drop before any other trimmable line. Empty means none.
+    expendable: Vec<bool>,
+    /// The rank while expendable lines remain, when it differs from `trim_rank`.
+    expendable_rank: Option<u8>,
+    /// A heading that counts body lines, as (before, after, lines not counted), rewritten after
+    /// trimming: `## Last 3 commands → result`.
+    counted: Option<(&'static str, &'static str, usize)>,
 }
 
 impl Section {
@@ -61,6 +92,51 @@ impl Section {
             trim_front: false,
             keep_head: 0,
             keep_tail: 0,
+            expendable: Vec::new(),
+            expendable_rank: None,
+            counted: None,
+        }
+    }
+
+    fn counted(mut self, before: &'static str, after: &'static str, uncounted: usize) -> Self {
+        self.counted = Some((before, after, uncounted));
+        self
+    }
+
+    /// Marks lines to drop first, at `rank`, before the rest of the section at its own rank.
+    fn expendable(mut self, flags: Vec<bool>, rank: u8) -> Self {
+        self.expendable = flags;
+        self.expendable_rank = Some(rank);
+        self
+    }
+
+    fn has_expendable(&self) -> bool {
+        (self.keep_head..self.body.len() - self.keep_tail)
+            .any(|i| self.expendable.get(i).copied().unwrap_or(false))
+    }
+
+    /// The rank this section trims at now.
+    fn rank(&self) -> Option<u8> {
+        match self.expendable_rank {
+            Some(r) if self.has_expendable() => Some(r),
+            _ => self.trim_rank,
+        }
+    }
+
+    /// Removes one trimmable line: the earliest expendable one, else by `trim_front`.
+    fn drop_one(&mut self) {
+        let range = self.keep_head..self.body.len() - self.keep_tail;
+        let idx = range
+            .clone()
+            .find(|i| self.expendable.get(*i).copied().unwrap_or(false))
+            .unwrap_or(if self.trim_front {
+                range.start
+            } else {
+                range.end - 1
+            });
+        self.body.remove(idx);
+        if idx < self.expendable.len() {
+            self.expendable.remove(idx);
         }
     }
 
@@ -155,6 +231,23 @@ pub fn markdown(input: &RenderInput, redactor: &Redactor) -> String {
             tilde(old, home)
         )),
         None => header.push(format!("- **Project:** `{}`", tilde(root, home))),
+    }
+    if let (Some(d), Some(path)) = (digest, input.transcript) {
+        header.push(history_line(d, path, home));
+    }
+    if let Some(c) = input.continues {
+        let log = c
+            .transcript
+            .as_deref()
+            .map(|p| format!(" Its log: `{}`.", tilde(p, home)))
+            .unwrap_or_default();
+        header.push(format!(
+            "- **Continues:** {} session `{}`, handed off {}. Back in that chat? It already has \
+             everything up to then, so it only needs what this handoff says happened since.{log}",
+            c.harness.display_name(),
+            c.session_id,
+            format_utc(UNIX_EPOCH + Duration::from_secs(c.handed_off_at))
+        ));
     }
     if !project.also_touched.is_empty() {
         let others: Vec<String> = project
@@ -301,33 +394,69 @@ fn session_sections(
     // ---- Goal ----
     let users: Vec<&str> = d.user_messages.iter().map(|m| m.text.trim()).collect();
     let mut goal = Vec::new();
-    let original = users
-        .iter()
-        .copied()
-        .find(|u| is_substantive(u))
-        .or(users.first().copied());
-    if let Some(orig) = original {
-        goal.push(format!("- **Original ask:** {}", clip(&r(orig), 500)));
+    let earlier_ask = input.continues.and_then(|c| {
+        c.original_ask
+            .as_deref()
+            .map(|a| (a, c.harness.display_name()))
+    });
+    let original = match earlier_ask {
+        Some((ask, _)) => Some(ask),
+        None => original_ask(d),
+    };
+    match (original, earlier_ask) {
+        (Some(orig), Some((_, harness))) => goal.push(format!(
+            "- **Original ask** (from the earlier {harness} session): {}",
+            clip(&r(orig), 500)
+        )),
+        (Some(orig), None) => goal.push(format!("- **Original ask:** {}", clip(&r(orig), 500))),
+        (None, _) => {}
     }
     let last = users.last().copied();
-    let recent: Vec<&str> = users[..users.len().saturating_sub(1)]
+    // Every short message (rules and corrections are usually short and mid-chat), plus the
+    // most recent long ones. When the budget is tight, long ones go first, then the oldest.
+    let earlier: Vec<&str> = users[..users.len().saturating_sub(1)]
         .iter()
         .copied()
-        .filter(|u| Some(*u) != original && !is_ack(u) && u.chars().count() >= 15)
+        .filter(|u| Some(*u) != original && worth_keeping(u))
         .collect();
-    let recent = &recent[recent.len().saturating_sub(RECENT_REQUESTS)..];
-    if !recent.is_empty() {
-        goal.push("- **Recent requests:**".to_string());
-        goal.extend(recent.iter().map(|u| format!("  - {}", clip(&r(u), 300))));
+    let long_kept: Vec<&str> = {
+        let long: Vec<&str> = earlier.iter().copied().filter(|u| !is_short(u)).collect();
+        long[long.len().saturating_sub(RECENT_REQUESTS)..].to_vec()
+    };
+    let mut along = Vec::new();
+    let mut prev: Option<&str> = None;
+    for u in earlier {
+        if prev == Some(u) || !(is_short(u) || long_kept.contains(&u)) {
+            continue;
+        }
+        prev = Some(u);
+        along.push(u);
+    }
+    if !along.is_empty() {
+        goal.push("- **Your messages along the way** (oldest first):".to_string());
+        goal.extend(
+            along
+                .iter()
+                .map(|u| format!("  - {}", clip(&r(u), SHORT_MESSAGE))),
+        );
     }
     if let Some(last) = last.filter(|l| Some(*l) != original) {
         goal.push(format!("- **Your last message:** {}", clip(&r(last), 300)));
     }
     if !goal.is_empty() {
-        // Keep the original ask (and the "Recent requests" label) and the last message.
-        let head = usize::from(original.is_some()) + usize::from(!recent.is_empty());
+        // Keep the original ask (and the list label) and the last message.
+        let head = usize::from(original.is_some()) + usize::from(!along.is_empty());
         let tail = usize::from(last.is_some_and(|l| Some(l) != original));
-        sections.push(Section::new("## Goal", goal).trim(1, true).keep(head, tail));
+        let mut flags = vec![false; head];
+        flags.extend(along.iter().map(|u| !is_short(u)));
+        sections.push(
+            // Long messages go first of anything; short ones (rules, corrections) only after
+            // files edited elsewhere and older commands.
+            Section::new("## Goal", goal)
+                .trim(4, true)
+                .keep(head, tail)
+                .expendable(flags, 1),
+        );
     }
 
     // ---- Harness's own summary ----
@@ -441,7 +570,8 @@ fn session_sections(
             .iter()
             .rev()
             .find(|c| c.error);
-        let tail = usize::from(earlier_failure.is_some());
+        // Always keep the last 3 commands (where things stand) and the earlier failure.
+        let tail = shown.len().min(KEEP_LAST_COMMANDS) + usize::from(earlier_failure.is_some());
         if let Some(c) = earlier_failure {
             body.push(format!(
                 "- **Last failure earlier:** `{}` → {}",
@@ -452,7 +582,12 @@ fn session_sections(
         sections.push(
             Section::new(format!("## Last {} commands → result", shown.len()), body)
                 .trim(3, true)
-                .keep(0, tail),
+                .keep(0, tail)
+                .counted(
+                    "## Last ",
+                    " commands → result",
+                    usize::from(earlier_failure.is_some()),
+                ),
         );
     }
 
@@ -479,17 +614,15 @@ fn fit_budget(mut sections: Vec<Section>, max: usize) -> String {
         let victim = sections
             .iter_mut()
             .filter(|s| s.trim_rank.is_some() && s.trimmable() > 0)
-            .min_by_key(|s| s.trim_rank);
+            .min_by_key(|s| s.rank());
         let Some(section) = victim else { break };
-        if section.trim_front {
-            section.body.remove(section.keep_head);
-        } else {
-            let idx = section.body.len() - section.keep_tail - 1;
-            section.body.remove(idx);
-        }
+        section.drop_one();
     }
     let mut out = String::new();
-    for s in &sections {
+    for s in &mut sections {
+        if let Some((before, after, uncounted)) = s.counted {
+            s.heading = format!("{before}{}{after}", s.body.len().saturating_sub(uncounted));
+        }
         out.push_str(&s.heading);
         out.push_str("\n\n");
         for line in &s.body {
@@ -560,6 +693,62 @@ fn is_substantive(text: &str) -> bool {
     text.chars().count() >= 40
         && !text.starts_with('<')
         && !text.starts_with("This session is being continued")
+        && !is_resume_prompt(text)
+}
+
+/// The message to call the original ask: the first substantive one, else the first that isn't
+/// a pasted resume prompt.
+pub fn original_ask(d: &SessionDigest) -> Option<&str> {
+    let users = || d.user_messages.iter().map(|m| m.text.trim());
+    users()
+        .find(|u| is_substantive(u))
+        .or_else(|| users().find(|u| !is_resume_prompt(u)))
+}
+
+fn is_short(text: &str) -> bool {
+    text.chars().count() <= SHORT_MESSAGE
+}
+
+/// A user message worth repeating: not an acknowledgment, a wrapper, a harness notice or a
+/// handoff resume prompt.
+fn worth_keeping(text: &str) -> bool {
+    text.chars().count() >= 4
+        && !is_ack(text)
+        && !text.starts_with('<')
+        && !text.starts_with("This session is being continued")
+        && !is_resume_prompt(text)
+}
+
+/// The prompt `samekit handoff` copies to the clipboard (see [`resume_prompt`]), or a whole
+/// handoff pasted into a chat.
+pub fn is_resume_prompt(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("You are picking up work another agent started.")
+        || t.starts_with("# Handoff (auto-generated")
+}
+
+/// Where the full chat is, for searching instead of reading it all.
+fn history_line(d: &SessionDigest, path: &Path, home: &Path) -> String {
+    let shown = tilde(path, home);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (what, how) = if path.is_dir() {
+        ("a folder".to_string(), "Search it")
+    } else {
+        match ext {
+            "jsonl" => ("JSON lines".to_string(), "Search it"),
+            "json" => ("JSON".to_string(), "Search it"),
+            "db" | "sqlite" | "vscdb" => (
+                format!("a SQLite database; this chat is `{}`", d.session_id),
+                "Query it with `sqlite3`",
+            ),
+            _ => ("a log file".to_string(), "Search it"),
+        }
+    };
+    format!(
+        "- **Full history:** `{shown}` ({}'s log, {what}). {how} when you need detail \
+         instead of reading it all.",
+        d.harness.display_name()
+    )
 }
 
 fn is_ack(text: &str) -> bool {
@@ -740,6 +929,8 @@ mod tests {
             scratch: &scratch,
             existing_handoff: None,
             moved_from: None,
+            transcript: None,
+            continues: None,
             generated_at: UNIX_EPOCH,
         };
         let redactor = Redactor::new(Vec::new());
@@ -764,6 +955,133 @@ mod tests {
             "Read this handoff, run `git status` and `git diff` in `/Users/test/code/app`"
         ));
         assert_eq!(redactor.count(), 1);
+    }
+
+    fn msgs(texts: &[&str]) -> Vec<Msg> {
+        texts
+            .iter()
+            .map(|t| Msg {
+                text: t.to_string(),
+                at: None,
+            })
+            .collect()
+    }
+
+    fn render_goal(d: &SessionDigest, transcript: Option<&Path>) -> String {
+        let home = Path::new("/Users/test");
+        let root = home.join("code/app");
+        let (project, git) = input_parts(&root);
+        let scratch = Scratch::for_home(home);
+        let input = RenderInput {
+            digest: Some(d),
+            fallback_reason: None,
+            project: &project,
+            git: &git,
+            home,
+            scratch: &scratch,
+            existing_handoff: None,
+            moved_from: None,
+            transcript,
+            continues: None,
+            generated_at: UNIX_EPOCH,
+        };
+        markdown(&input, &Redactor::new(Vec::new()))
+    }
+
+    #[test]
+    fn keeps_every_short_message() {
+        let mut d = SessionDigest::new(Harness::Claude, "s1");
+        let long = |i: usize| format!("long request {i} {}", "x".repeat(320));
+        let mut texts: Vec<String> = vec![
+            "Add a retry loop to the uploader and make the tests pass please".into(),
+            "don't touch the tests".into(),
+            "ok".into(),
+        ];
+        texts.extend((0..8).map(long));
+        texts.extend(["use thiserror, not anyhow".into(), "go".into()]);
+        texts.push("ship it after the docs are updated".into());
+        d.user_messages = msgs(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+        let md = render_goal(&d, None);
+
+        // Rules set mid-chat survive, however old; acknowledgments don't.
+        assert!(md.contains("  - don't touch the tests"));
+        assert!(md.contains("  - use thiserror, not anyhow"));
+        assert!(!md.contains("  - ok\n"));
+        assert!(!md.contains("  - go\n"));
+        // Only the 5 most recent long messages, clipped.
+        assert!(!md.contains("long request 2 "));
+        assert!(md.contains("long request 3 "));
+        assert!(md.contains("long request 7 "));
+        // In order: the early rule comes before the later one.
+        let a = md.find("don't touch the tests").unwrap();
+        let b = md.find("use thiserror").unwrap();
+        assert!(a < b);
+        assert!(md.contains("**Your last message:** ship it after the docs are updated"));
+    }
+
+    #[test]
+    fn drops_long_messages_before_short_ones() {
+        let sections = vec![Section::new(
+            "## Goal",
+            vec![
+                "ask".into(),
+                "label".into(),
+                "short rule".into(),
+                format!("long {}", "x".repeat(50)),
+                "short later".into(),
+                "last".into(),
+            ],
+        )
+        .trim(1, true)
+        .keep(2, 1)
+        .expendable(vec![false, false, false, true, false, false], 1)];
+        let out = fit_budget(sections, 70);
+        assert!(!out.contains("long "));
+        assert!(out.contains("short rule"));
+        assert!(out.contains("short later"));
+        assert!(out.contains("last"));
+    }
+
+    #[test]
+    fn short_messages_outlast_files_elsewhere() {
+        let sections = vec![
+            Section::new("## Goal", vec!["ask".into(), "rule".into(), "last".into()])
+                .trim(4, true)
+                .keep(1, 1)
+                .expendable(vec![false, false, false], 1),
+            Section::new("## Elsewhere", vec!["a".into(), "b".into(), "c".into()]).trim(2, false),
+        ];
+        let out = fit_budget(sections, 40);
+        assert!(out.contains("rule"));
+        assert!(!out.contains("\nc\n"));
+    }
+
+    #[test]
+    fn a_resume_prompt_is_not_the_original_ask() {
+        let mut d = SessionDigest::new(Harness::Codex, "s2");
+        d.user_messages = msgs(&[
+            "You are picking up work another agent started. Read `/x/.samekit/handoff.md`, run `git status` and `git diff` in `/x`, then tell me in 2–3 sentences where things stand.",
+            "Now add a dry-run flag to the sync command and document it",
+            "keep the output format unchanged",
+            "done?",
+        ]);
+        let md = render_goal(&d, None);
+        assert!(md.contains("**Original ask:** Now add a dry-run flag"));
+        let goal = &md[md.find("## Goal").unwrap()..md.find("## Resume prompt").unwrap()];
+        assert!(!goal.contains("You are picking up work"));
+        assert!(md.contains("  - keep the output format unchanged"));
+    }
+
+    #[test]
+    fn points_to_the_full_history() {
+        let mut d = SessionDigest::new(Harness::Claude, "s3");
+        d.user_messages = msgs(&["Explain how the sync engine resolves conflicts in detail"]);
+        let log = Path::new("/Users/test/.claude/projects/-code-app/s3.jsonl");
+        let md = render_goal(&d, Some(log));
+        assert!(md.contains(
+            "- **Full history:** `~/.claude/projects/-code-app/s3.jsonl` (Claude Code's log, JSON lines). Search it when you need detail instead of reading it all."
+        ));
+        assert!(!render_goal(&d, None).contains("Full history"));
     }
 
     #[test]
@@ -797,6 +1115,8 @@ mod tests {
             scratch: &scratch,
             existing_handoff: None,
             moved_from: None,
+            transcript: None,
+            continues: None,
             generated_at: UNIX_EPOCH,
         };
         let full = markdown(&input, &Redactor::new(Vec::new()));

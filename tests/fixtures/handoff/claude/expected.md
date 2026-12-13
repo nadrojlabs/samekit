@@ -2,6 +2,7 @@
 
 - **From:** Claude Code — `11111111-2222-3333-4444-555555555555` — Uploader retries with backoff
 - **Project:** `~/code/app`
+- **Full history:** `~/.claude/projects/-encoded-uploader/11111111-2222-3333-4444-555555555555.jsonl` (Claude Code's log, JSON lines). Search it when you need detail instead of reading it all.
 - **Also touched:** `~/code/shared-lib`
 - **Branch:** `main` (the session was on `feat/retries`)
 - **Context at end:** ~85,005 tokens (claude-opus-5-5, 42% of an estimated 200,000)

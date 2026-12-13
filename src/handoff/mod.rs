@@ -6,6 +6,7 @@
 pub mod adapters;
 pub mod digest;
 pub mod gitstate;
+pub mod history;
 pub mod limits;
 pub mod output;
 pub mod project;
@@ -124,6 +125,8 @@ pub struct HandoffReport {
     pub skipped_current: Option<SkippedSession>,
     /// Where the project lived when the session ran, if it has moved since.
     pub moved_from: Option<PathBuf>,
+    /// The earlier session this one started from a handoff of, if any.
+    pub continues: Option<render::Continues>,
 }
 
 /// A session that was passed over because the command runs inside of it.
@@ -261,6 +264,11 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
         source,
     };
 
+    // A chat that started from a handoff links back to the session it continues.
+    let continues = digest
+        .as_ref()
+        .and_then(|d| continued_session(d, &root, &opts.home));
+
     let git = gitstate::collect(&root);
     let existing = output::existing_handoff(&root);
     let redactor = Redactor::new(opts.known_secrets.iter().cloned());
@@ -274,6 +282,8 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
             scratch: &scratch,
             existing_handoff: existing.as_deref(),
             moved_from: moved.as_deref(),
+            transcript: session.as_ref().map(|s| s.path.as_path()),
+            continues: continues.as_ref(),
             generated_at: SystemTime::now(),
         },
         &redactor,
@@ -286,6 +296,19 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
     } else {
         (None, false)
     };
+    if let (Some(d), Some(s)) = (&digest, &session) {
+        // Best effort: a handoff still works when the history can't be written.
+        let _ = history::record(
+            &opts.home,
+            history::HandoffRecord {
+                at: unix_now(),
+                harness: d.harness,
+                session_id: d.session_id.clone(),
+                project: root.clone(),
+                transcript: Some(s.path.clone()),
+            },
+        );
+    }
     let resume_prompt =
         render::resume_prompt(handoff_path.as_deref(), &root, &git, existing.is_some());
     let clipboard = if opts.clipboard && handoff_path.is_some() {
@@ -325,6 +348,33 @@ pub fn build_handoff(opts: &HandoffOptions) -> Result<HandoffReport> {
         parser_warnings: digest.map(|d| d.parser_warnings).unwrap_or_default(),
         skipped_current,
         moved_from: moved,
+        continues,
+    })
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The earlier session `d` continues, with its original ask when its log can still be read.
+fn continued_session(d: &SessionDigest, root: &Path, home: &Path) -> Option<render::Continues> {
+    let records = history::load(home);
+    let rec = history::parent(&records, d, root)?;
+    let all = adapters::registry(&[]);
+    let original_ask = find_by_id(&all, home, &rec.session_id)
+        .ok()
+        .filter(|(_, s)| s.harness == rec.harness)
+        .and_then(|(adapter, s)| read_digest(adapter, &s, home).ok())
+        .and_then(|p| render::original_ask(&p).map(str::to_string));
+    Some(render::Continues {
+        harness: rec.harness,
+        session_id: rec.session_id.clone(),
+        handed_off_at: rec.at,
+        transcript: rec.transcript.clone(),
+        original_ask,
     })
 }
 

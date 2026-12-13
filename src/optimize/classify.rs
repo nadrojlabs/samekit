@@ -6,7 +6,7 @@
 
 use crate::handoff::digest::{Msg, SessionDigest, TurnRecord};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -17,7 +17,7 @@ pub const WINDOW: usize = 12;
 /// User messages, at most, whose wording counts toward one window.
 const MESSAGES: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskType {
     SearchRead,

@@ -2,6 +2,7 @@
 //! Reads the same session digests handoff builds; suggests, never changes anything.
 
 pub mod classify;
+pub mod learn;
 pub mod models;
 pub mod statusline;
 pub mod suggest;

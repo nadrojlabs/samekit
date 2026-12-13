@@ -117,7 +117,13 @@ struct PopoverView: View {
                 case .handoff:
                     handoffSection
                 case .usage:
-                    usageSection
+                    // Same height as the Hand off tab: Usage is laid over an invisible copy of it,
+                    // so switching between the two tabs doesn't resize the popover.
+                    handoffSection
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .overlay(alignment: .top) { usageSection }
                 }
             } else if let err = appState.errorMessage {
                 errorBanner(err)
@@ -513,7 +519,7 @@ struct PopoverView: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
         }
-        .frame(maxHeight: 360)
+        .frame(maxHeight: .infinity, alignment: .top)
         .task {
             if appState.usageReport == nil { await appState.refreshUsage() }
         }
@@ -921,6 +927,23 @@ struct PopoverView: View {
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            ForEach(appState.handoffWarnings.prefix(2)) { warning in
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                    Text("\(warning.message) Hand it off?")
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Self.warningText)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.35)))
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Recent sessions")
@@ -951,13 +974,14 @@ struct PopoverView: View {
                 }
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        let featured = featuredHandoffId
                         ForEach(appState.handoffSessions) { session in
-                            handoffRow(session)
+                            handoffRow(session, featured: session.id == featured)
                         }
                     }
                 }
-                .frame(minHeight: min(CGFloat(appState.handoffSessions.count), 8) * 38, maxHeight: 320)
+                .frame(minHeight: min(CGFloat(appState.handoffSessions.count), 8) * 46, maxHeight: 320)
             }
 
             Divider()
@@ -996,33 +1020,75 @@ struct PopoverView: View {
         .padding(.bottom, 12)
     }
 
-    private func handoffRow(_ session: HandoffSession) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+    /// The session whose Hand off button stands out: the first one with a context or rate-limit
+    /// warning, otherwise the most recent session that can be handed off.
+    private var featuredHandoffId: String? {
+        let usable = appState.handoffSessions.filter(canHandOff)
+        for warning in appState.handoffWarnings {
+            if let s = usable.first(where: { $0.harness == warning.harness && $0.sessionId == warning.sessionId }) {
+                return s.id
+            }
+        }
+        return usable.first?.id
+    }
+
+    private func canHandOff(_ session: HandoffSession) -> Bool {
+        !session.current && session.projectExists && session.error == nil
+    }
+
+    private static let handoffGreen = Color(red: 0.12, green: 0.72, blue: 0.48)
+    private static let warningText = Color(red: 0.80, green: 0.52, blue: 0.02)
+
+    private func handoffRow(_ session: HandoffSession, featured: Bool) -> some View {
+        let warned = appState.handoffWarnings.contains {
+            $0.harness == session.harness && $0.sessionId == session.sessionId
+        }
+        return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(session.harnessName)
-                        .font(.system(size: 12, weight: .semibold))
                     Text(session.projectName)
-                        .font(.system(size: 12))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(session.projectExists ? .primary : .secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    Text(session.harnessName)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Text(handoffDetail(session))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(warned ? Self.warningText : .secondary)
                     .lineLimit(1)
             }
-            Spacer()
-            Button(handoffButtonTitle(session.sessionId)) {
-                Task { await appState.handOff(sessionId: session.sessionId, project: session.project) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(appState.handoffInProgress != nil || !session.projectExists || session.error != nil)
-            .help(handoffHelp(session))
+            Spacer(minLength: 6)
+            handoffButton(session, featured: featured)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            featured ? Self.handoffGreen.opacity(0.08) : Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(featured ? Self.handoffGreen.opacity(0.55) : Color.primary.opacity(0.10))
+        )
+    }
+
+    @ViewBuilder
+    private func handoffButton(_ session: HandoffSession, featured: Bool) -> some View {
+        let button = Button(handoffButtonTitle(session.sessionId)) {
+            Task { await appState.handOff(sessionId: session.sessionId, project: session.project) }
+        }
+        .controlSize(.small)
+        .disabled(appState.handoffInProgress != nil || !session.projectExists || session.error != nil)
+        .help(handoffHelp(session))
+        if featured {
+            button.buttonStyle(.borderedProminent).tint(Self.handoffGreen)
+        } else {
+            button.buttonStyle(.bordered)
+        }
     }
 
     private func handoffButtonTitle(_ sessionId: String) -> String {

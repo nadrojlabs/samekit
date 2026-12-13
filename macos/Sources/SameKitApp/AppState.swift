@@ -38,6 +38,16 @@ final class AppState: ObservableObject {
     /// A newer release than this app, from the daily check.
     @Published var availableUpdate: AvailableUpdate?
     @Published var isUpdating = false
+    /// Live suggestions from `samekit optimize --live`, dismissed ones included.
+    @Published var optimizeSuggestions: [OptimizeSuggestion] = []
+    @Published var dismissedSuggestions: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "samekit.optimizeDismissed") ?? [])
+    @Published var usageReport: UsageReport?
+    @Published var usageDays = 30
+    @Published var isLoadingUsage = false
+    @Published var optimizeNotify: Bool {
+        didSet { UserDefaults.standard.set(optimizeNotify, forKey: "samekit.optimizeNotify") }
+    }
 
     /// Harnesses with a session reader, in menu order.
     static let handoffHarnessOptions: [(id: String, name: String)] = [
@@ -54,6 +64,10 @@ final class AppState: ObservableObject {
     init() {
         let saved = UserDefaults.standard.object(forKey: "samekit.autoSync") as? Bool
         self.autoSyncEnabled = saved ?? true
+        self.optimizeNotify = UserDefaults.standard.object(forKey: "samekit.optimizeNotify") as? Bool ?? true
+        if Bundle.main.bundleIdentifier != nil {
+            OptimizeNotifications.shared.register()
+        }
         refreshLaunchAtLoginState()
         Task {
             await refreshStatus()
@@ -61,6 +75,7 @@ final class AppState: ObservableObject {
                 self.startBackgroundWatcher()
             }
             await self.refreshHandoffWarnings()
+            await self.refreshSuggestions()
             await self.checkForUpdate()
         }
         updateTimer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
@@ -83,6 +98,7 @@ final class AppState: ObservableObject {
         warningTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.refreshHandoffWarnings()
+                await self?.refreshSuggestions()
             }
         }
     }
@@ -96,6 +112,11 @@ final class AppState: ObservableObject {
             $0.conflicts.count + $0.missingSecrets.count + $0.oauthReminders.count
         } ?? 0
         return sync + handoffWarnings.count
+    }
+
+    /// Suggestions not dismissed for the work they were made for.
+    var visibleSuggestions: [OptimizeSuggestion] {
+        optimizeSuggestions.filter { !dismissedSuggestions.contains($0.dismissKey) }
     }
 
     var menuBarSymbol: String {
@@ -650,6 +671,72 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Optimize
+
+    /// Suggestions for sessions active in the last 2 hours. Quiet on failure, so an older
+    /// `samekit` binary without `optimize --live` shows nothing instead of an error.
+    func refreshSuggestions() async {
+        guard let live: [OptimizeSuggestion] = try? await bridge.runJSON(
+            ["optimize", "--live", "--no-clipboard"]
+        ) else {
+            return
+        }
+        self.optimizeSuggestions = live
+        notifyNewSuggestions(live)
+    }
+
+    /// Hides a card until the session's work changes (a new task, lever or pick).
+    func dismissSuggestion(_ suggestion: OptimizeSuggestion) {
+        dismissedSuggestions.insert(suggestion.dismissKey)
+        let live = Set(optimizeSuggestions.map(\.dismissKey))
+        // Keep keys for live cards plus the most recent others, so the list stays small.
+        let kept = dismissedSuggestions.filter { live.contains($0) } .union(Array(dismissedSuggestions).suffix(100))
+        UserDefaults.standard.set(Array(kept), forKey: "samekit.optimizeDismissed")
+    }
+
+    func copySuggestion(_ suggestion: OptimizeSuggestion) {
+        guard let text = suggestion.copy else { return }
+        copyToClipboard(text)
+        let key = "optimize-\(suggestion.sessionId)"
+        recentlyCopied = key
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            if self?.recentlyCopied == key { self?.recentlyCopied = nil }
+        }
+    }
+
+    /// Notifies when a heavy model has spent a long run on light work: at most once per
+    /// session per hour, never for a dismissed card, and only with notifications on.
+    private func notifyNewSuggestions(_ live: [OptimizeSuggestion]) {
+        guard optimizeNotify, Bundle.main.bundleIdentifier != nil else { return }
+        let key = "samekit.optimizeNotified"
+        var last = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        for s in live where s.notify && !dismissedSuggestions.contains(s.dismissKey) {
+            if let at = last[s.sessionId], now - at < 3600 { continue }
+            last[s.sessionId] = now
+            let place = [s.project, s.harnessName].compactMap { $0 }.joined(separator: " · ")
+            OptimizeNotifications.shared.post(
+                id: "optimize-\(s.sessionId)",
+                title: "\(s.taskLabel) on \(s.current?.name ?? "a heavy model") · \(place)",
+                body: s.headline,
+                copy: s.copy
+            )
+        }
+        // Forget sessions not seen for a day.
+        UserDefaults.standard.set(last.filter { now - $0.value < 86_400 }, forKey: key)
+    }
+
+    func refreshUsage() async {
+        guard !isLoadingUsage else { return }
+        isLoadingUsage = true
+        defer { isLoadingUsage = false }
+        do {
+            self.usageReport = try await bridge.runJSON(["usage", "--days", "\(usageDays)"])
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
     func revealHandoffFile() {
         guard let path = lastHandoff?.handoffPath else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -763,5 +850,61 @@ final class AppState: ObservableObject {
                 await self?.refreshStatus()
             }
         }
+    }
+}
+
+
+/// Optimize notifications with a Copy button. The delegate copies the command when the
+/// button is clicked, and lets banners show while the app is in front.
+final class OptimizeNotifications: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = OptimizeNotifications()
+    private static let category = "samekit.optimize"
+    private static let copyAction = "samekit.optimize.copy"
+
+    func register() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let copy = UNNotificationAction(identifier: Self.copyAction, title: "Copy", options: [])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.category, actions: [copy], intentIdentifiers: [], options: [])
+        ])
+    }
+
+    func post(id: String, title: String, body: String, copy: String?) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            if let copy {
+                content.categoryIdentifier = Self.category
+                content.userInfo = ["copy": copy]
+            }
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == Self.copyAction,
+           let text = response.notification.request.content.userInfo["copy"] as? String {
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        }
+        completionHandler()
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner])
     }
 }

@@ -275,6 +275,70 @@ fn recent_counts(d: &SessionDigest) -> Vec<(TaskType, usize)> {
     counts
 }
 
+/// Light work in a row on a heavy model before a notification is worth it.
+pub const NOTIFY_LIGHT_RESPONSES: usize = 15;
+
+/// One live session's suggestion, as the menu bar shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSuggestion {
+    /// The project folder's name, when known.
+    pub project: Option<String>,
+    /// When the session last changed, in Unix seconds.
+    pub modified: u64,
+    /// Changes when the work does: a card dismissed under one key comes back under another.
+    pub dismiss_key: String,
+    /// Worth a notification: a heavy model on a long run of light work.
+    pub notify: bool,
+    /// Light responses in a row at the end of the chat on a heavy model.
+    pub light_streak: usize,
+    #[serde(flatten)]
+    pub suggestion: Suggestion,
+}
+
+/// Wraps a suggestion for the menu bar. Stay suggestions aren't shown, so `None`.
+pub fn live(
+    d: &SessionDigest,
+    s: Suggestion,
+    project: Option<String>,
+    modified: u64,
+) -> Option<LiveSuggestion> {
+    if s.lever == Lever::Stay {
+        return None;
+    }
+    let light_streak = heavy_on_light(d);
+    Some(LiveSuggestion {
+        project,
+        modified,
+        dismiss_key: format!(
+            "{}:{}:{:?}:{}",
+            s.session_id, s.task_label, s.lever, s.pick.model
+        ),
+        notify: light_streak >= NOTIFY_LIGHT_RESPONSES,
+        light_streak,
+        suggestion: s,
+    })
+}
+
+/// How many main-chat responses in a row, at the end, were searching, reading or small edits
+/// on a heavy model (rung 3 and up).
+pub fn heavy_on_light(d: &SessionDigest) -> usize {
+    let labels = label_turns(d);
+    d.turns
+        .iter()
+        .zip(labels)
+        .filter(|(t, _)| !t.subagent)
+        .rev()
+        .take_while(|(t, label)| {
+            let heavy = t
+                .model
+                .as_deref()
+                .and_then(rung)
+                .is_some_and(|r| r.rung >= 3);
+            heavy && matches!(label, Some(TaskType::SearchRead | TaskType::SmallEdit))
+        })
+        .count()
+}
+
 /// The suggestion for a session in `tool`, or `None` when there's too little to go on.
 pub fn suggest(d: &SessionDigest, tool: &ToolModels) -> Option<Suggestion> {
     let class = classify(d)?;

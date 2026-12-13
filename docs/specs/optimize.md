@@ -166,9 +166,9 @@ Each model has its own prompt cache. Claude Code's docs: "Each model has its own
 | Chat | Path | What the user does |
 |---|---|---|
 | Short (under `optimize_short_chat_tokens`, default 40K) | **Switch in place.** The new model reads the history once; small. | `/model haiku`, or the picker |
-| Long, in a tool with `/compact` (Claude Code) | **Compact, then switch.** The current model writes its own summary, which keeps the "why" best. After that the chat is small, so switching right away re-reads almost nothing. | `/compact`, then `/model sonnet` |
-| Long, anywhere else | **New chat on the new model, with samekit's summary.** About 2.5K tokens instead of the whole history. No model call, plain text, works across vendors. | Open a new chat, paste the summary prompt |
-| Very long (past `optimize_compact_tokens`, default 150K), model already fits | **Compact now.** No model change, but every response re-reads the whole history, so shrinking it is the biggest saving left. In tools without `/compact`, a new chat on the same model with samekit's summary. | `/compact` (plus `/effort` if that should change too) |
+| Long | **Compact, then switch.** The current model writes its own summary, which keeps the "why" best. After that the chat is small, so switching right away re-reads almost nothing. | `/compact`, then `/model sonnet` |
+| Long, in Grok Build, or moving to another vendor's model | **New chat on the new model, with samekit's summary.** About 2.5K tokens instead of the whole history. No model call, plain text, works across vendors. Grok Build's mid-chat switch isn't confirmed (open question 1), and another vendor counts the history again. | Open a new chat, paste the summary prompt |
+| Very long (past `optimize_compact_tokens`, default 150K), model already fits | **Compact now.** No model change, but every response re-reads the whole history, so shrinking it is the biggest saving left. | `/compact` (plus `/effort` if that should change too) |
 
 The card says it in tokens: "Switching here re-reads 160K tokens. Starting fresh with a summary uses about 2.5K."
 
@@ -177,6 +177,8 @@ The card says it in tokens: "Switching here re-reads 160K tokens. Starting fresh
 - History carries over: the context keeps growing across every switch.
 - Each model has its own cache. When a model comes back, its cache read equals its own context from its last turn (e.g. Neon at 93,735 tokens, then Hydrogen, then Neon again reads 93,736 from cache). After a long pause it reads 0.
 - Switching vendor re-counts the history. Gemini 4 Neon at 385K tokens became 508K on Claude Opus 5.5 for the same conversation, about 32% more, because the two count tokens differently. A cross-vendor switch re-reads more than the context size suggests.
+
+**Every tool can compact.** All four have `/compact`: Claude Code, Codex ([slash commands](https://developers.openai.com/codex/cli/slash-commands)), Antigravity (app 2.21.0 and CLI 1.2.15 onward, [docs](https://antigravity.google/docs/commands/compact/); `/compact <message>` compacts and then acts on the message) and Grok Build (`/compact [what to keep]`). Each also compacts on its own near a limit: Codex past `model_auto_compact_token_limit`, Grok Build at 85% (`auto_compact_threshold_percent`). The step for Antigravity names the minimum version, since an older install (like the `agy` on this Mac) may lack it.
 
 **Why compact now matters most.** A what-if over one Mac's last 30 days of Claude Code (24 sessions, 5,247 main-chat responses, 1.63B tokens; counts only, no message text):
 

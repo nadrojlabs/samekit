@@ -429,6 +429,36 @@ pub fn live_sessions(
         .collect()
 }
 
+/// The session a tool's status line names: read straight from `transcript` when it's a
+/// Claude Code log, else found by `id` among `harness`'s sessions. `None` when neither works.
+pub fn session_live(
+    home: &Path,
+    harness: Harness,
+    id: Option<&str>,
+    transcript: Option<&Path>,
+) -> Option<SessionDigest> {
+    let adapters = adapters::registry(&[harness]);
+    let adapter = adapters.iter().find(|a| a.harness() == harness)?;
+    if harness == Harness::Claude {
+        if let Some(path) = transcript.filter(|p| p.is_file()) {
+            let sref = SessionRef {
+                harness,
+                id: path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: path.to_path_buf(),
+                modified: 0,
+                title: None,
+                hint_dir: None,
+            };
+            return read_digest(adapter.as_ref(), &sref, home).ok();
+        }
+    }
+    let (adapter, sref) = find_by_id(&adapters, home, id?).ok()?;
+    read_digest(adapter, &sref, home).ok()
+}
+
 /// The harnesses to read: the configured ones, narrowed to `from`.
 fn enabled(configured: &[Harness], from: Option<Harness>) -> Vec<Harness> {
     match from {

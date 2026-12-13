@@ -143,6 +143,15 @@ enum Commands {
         /// Ask Antigravity for its model list again instead of using today's cached one
         #[arg(long)]
         refresh: bool,
+        #[command(subcommand)]
+        action: Option<OptimizeCommands>,
+    },
+
+    /// Print the optimize segment for a tool's status line (the tool runs this; reads its JSON on stdin)
+    Statusline {
+        /// The tool whose status line runs this (claude or antigravity)
+        #[arg(long, default_value = "claude")]
+        tool: Harness,
     },
 
     /// Show where your AI subscriptions' tokens went, by task type, tool and model (local logs, no LLM)
@@ -259,6 +268,25 @@ enum Commands {
         #[arg(long)]
         logout: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum OptimizeCommands {
+    /// Show suggestions in the tool's own status line (Claude Code, Antigravity CLI)
+    Statusline {
+        #[arg(value_enum)]
+        state: Toggle,
+        /// Which tool's status line (claude or antigravity)
+        #[arg(long, default_value = "claude")]
+        tool: Harness,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Toggle {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -632,8 +660,41 @@ fn main() -> Result<()> {
             live,
             hours,
             refresh,
+            action,
         } => {
-            use samekit::optimize::{models as m, suggest as sg};
+            use samekit::optimize::{models as m, statusline as sl, suggest as sg};
+            if let Some(OptimizeCommands::Statusline { state, tool }) = action {
+                let path = sl::settings_path(&paths.home, tool)?;
+                let name = tool.display_name();
+                let setup = match state {
+                    Toggle::On => sl::enable(&paths, tool, &std::env::current_exe()?)?,
+                    Toggle::Off => sl::disable(&paths, tool)?,
+                    Toggle::Status => sl::status(&paths, tool)?,
+                };
+                let msg = match (state, setup) {
+                    (Toggle::On, sl::Setup::On { wrapped: true }) => format!(
+                        "{name}'s status line now ends with samekit's suggestion, after your own status line. Changed {}; the old file is in {}.",
+                        path.display(),
+                        paths.backups_dir.display()
+                    ),
+                    (Toggle::On, _) => format!(
+                        "{name}'s status line now shows samekit's suggestion. Changed {}.",
+                        path.display()
+                    ),
+                    (_, sl::Setup::On { .. }) => {
+                        format!("On: {name}'s status line shows samekit's suggestion.")
+                    }
+                    (Toggle::Off, sl::Setup::Off) => format!(
+                        "Off: {name}'s status line is back to what it was before samekit."
+                    ),
+                    (_, sl::Setup::Off) => format!("Off for {name}."),
+                    (_, sl::Setup::Replaced) => format!(
+                        "{name}'s status line was changed since samekit set it up, so samekit left it alone."
+                    ),
+                };
+                println!("{msg}");
+                return Ok(());
+            }
             if live {
                 let harnesses = load_machine_config(&paths.machine_config)
                     .map(|c| c.handoff_harnesses)
@@ -769,6 +830,37 @@ fn main() -> Result<()> {
             }
         }
 
+        Commands::Statusline { tool } => {
+            use samekit::optimize::{models as m, statusline as sl, suggest as sg};
+            use std::io::Read;
+            let mut input = String::new();
+            let _ = std::io::stdin().read_to_string(&mut input);
+            // A status line must never print an error: anything that fails gives no segment.
+            let segment = (|| {
+                let v: serde_json::Value = serde_json::from_str(&input).ok()?;
+                let live = sl::parse_input(&v);
+                let mut d = samekit::handoff::session_live(
+                    &paths.home,
+                    tool,
+                    live.session_id.as_deref(),
+                    live.transcript.as_deref(),
+                )?;
+                sl::apply(&mut d, &live);
+                let tools = m::assemble(&m::gather_with(
+                    &paths.home,
+                    false,
+                    tool == Harness::Antigravity,
+                ));
+                let t = tools.iter().find(|t| t.harness == tool)?;
+                sl::segment(&sg::suggest(&d, t)?)
+            })();
+            let original = sl::run_original(&paths, tool, &input);
+            let out = sl::combine(original.as_deref(), segment.as_deref());
+            if !out.is_empty() {
+                println!("{out}");
+            }
+            return Ok(());
+        }
         Commands::Usage {
             days,
             project,

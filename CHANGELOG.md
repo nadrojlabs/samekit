@@ -18,6 +18,12 @@ The first part of **samekit optimize**, which makes your AI subscriptions last l
   - A **Usage** tab with `samekit usage` for 7, 30 or 90 days: tokens by task type and by tool and model, and how much of it was cache reads.
   - A notification, with a Copy button, when a heavy model has spent 15 or more responses in a row on searching, reading or small edits. At most one per session per hour.
   - Behind it: `samekit optimize --live [--hours N] [--json]` lists the suggestions for every recently active session.
+- **Optimize in the status line** (opt-in): `samekit optimize statusline on` adds a short suggestion to the end of Claude Code's status line, such as `Opus 5.5 · search and read → Haiku 5.5`. It shows nothing when the current model fits.
+  - It reads the live model, effort and context from the status line's input, so a `/model` or `/effort` change counts right away.
+  - If you already have a status line, it keeps running first, with the same input, and the suggestion goes after it. `samekit optimize statusline off` puts it back as it was. If you've changed the status line by hand since, samekit leaves it alone.
+  - `settings.json` is backed up before each change, and its other settings keep their order.
+  - `--tool antigravity` sets up the Antigravity CLI's status line. It hasn't been tried against a real Antigravity session yet.
+  - Behind it: `samekit statusline [--tool claude|antigravity]`, which the tool runs on each turn. It never prints an error into the status line.
 - **`samekit optimize`**: the best fit for the session in the current folder, on the command line. It names the task from the recent stretch of the chat, picks the lightest model you have that fits it, with its effort level, then the lever that saves the most:
   - **stay** when the current model and effort fit;
   - **change effort** when the model is right ("Opus 5.5 is right, at high effort; you're on medium");

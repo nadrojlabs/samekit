@@ -5,6 +5,7 @@ private enum PopoverTab: String, CaseIterable {
     case library = "Library"
     case handoff = "Hand off"
     case usage = "Usage"
+    case autopilot = "Autopilot"
 }
 
 private enum LibraryFilter: String, CaseIterable {
@@ -40,6 +41,7 @@ struct PopoverView: View {
     @State private var searchText = ""
     @State private var secretDrafts: [String: String] = [:]
     @State private var expandedWhy: Set<String> = []
+    @State private var autopilotShowAll = false
 
     // Onboarding & Git connect state
     @State private var initRemote = ""
@@ -85,11 +87,6 @@ struct PopoverView: View {
                     Divider()
                 }
 
-                if !appState.autopilotProjects.isEmpty {
-                    autopilotSection
-                    Divider()
-                }
-
                 if appState.promptConnectGit && (status.gitRemote == nil || status.gitRemote?.isEmpty == true) {
                     connectGitCard(compactBanner: true)
                     Divider()
@@ -109,22 +106,22 @@ struct PopoverView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
 
-                switch selectedTab {
-                case .overview:
-                    overviewSection(status: status)
-                case .library:
-                    librarySection(status: status)
-                case .handoff:
-                    handoffSection
-                case .usage:
-                    // Same height as the Hand off tab: Usage is laid over an invisible copy of it,
-                    // so switching between the two tabs doesn't resize the popover.
-                    handoffSection
-                        .hidden()
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
-                        .overlay(alignment: .top) { usageSection }
+                // Every tab gets the same height, so switching tabs never resizes the menu.
+                Group {
+                    switch selectedTab {
+                    case .overview:
+                        ScrollView { overviewSection(status: status) }
+                    case .library:
+                        librarySection(status: status, fill: true)
+                    case .handoff:
+                        handoffSection
+                    case .usage:
+                        usageSection
+                    case .autopilot:
+                        autopilotTab
+                    }
                 }
+                .frame(height: Self.tabHeight, alignment: .top)
             } else if let err = appState.errorMessage {
                 errorBanner(err)
                 Spacer(minLength: 40)
@@ -132,8 +129,8 @@ struct PopoverView: View {
                 VStack(spacing: 8) {
                     ProgressView()
                     Text("Reading harnesses...")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                 }
                 .frame(maxWidth: .infinity, minHeight: 140)
             }
@@ -143,6 +140,7 @@ struct PopoverView: View {
                 .background(footerBackground)
         }
         .frame(width: 390)
+        .foregroundStyle(Color.skText)
         .background(popoverBackground.ignoresSafeArea())
         .onAppear {
             Task {
@@ -155,7 +153,7 @@ struct PopoverView: View {
             }
         }
         .onChange(of: selectedTab) { _, tab in
-            if tab == .handoff {
+            if tab == .handoff || tab == .autopilot {
                 Task { await appState.refreshHandoffs() }
             }
         }
@@ -174,21 +172,21 @@ struct PopoverView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Text(appVersionLabel)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.skMuted)
                     if let status = appState.status {
                         statusPill(status)
                     }
                 }
                 if let note = appState.lastActionNote {
                     Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if let status = appState.status {
                     Text(headerSubtitle(status))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                         .lineLimit(1)
                 }
             }
@@ -247,11 +245,19 @@ struct PopoverView: View {
     }
 
     private func headerSubtitle(_ status: StatusReport) -> String {
+        // A waiting suggestion is the most useful thing to say here, as in the demo.
+        if let s = appState.visibleSuggestions.first {
+            let model = s.current?.name ?? "A heavy model"
+            return "\(model) is doing \(s.taskLabel.lowercased()) · lighter fit found"
+        }
         if let epoch = status.lastSyncEpoch {
             let date = Date(timeIntervalSince1970: TimeInterval(epoch))
+            if Date().timeIntervalSince(date) < 5 {
+                return "\(status.machineName) · just now"
+            }
             let rel = RelativeDateTimeFormatter()
             rel.unitsStyle = .abbreviated
-            return "\(status.machineName) · \(rel.localizedString(for: date, relativeTo: Date()))"
+            return "\(status.machineName) · \(rel.localizedString(for: min(date, Date()), relativeTo: Date()))"
         }
         return status.machineName
     }
@@ -260,18 +266,18 @@ struct PopoverView: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(.red)
-                .font(.caption)
+                .font(.system(size: 11))
                 .padding(.top, 1)
             Text(message)
-                .font(.caption)
-                .foregroundStyle(.primary)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.skText)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button {
                 appState.errorMessage = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption2)
+                    .font(.system(size: 11))
             }
             .buttonStyle(.plain)
         }
@@ -284,8 +290,8 @@ struct PopoverView: View {
             Text("Set up this Mac")
                 .font(.headline)
             Text("Pick whether this is a Personal or Work Mac. You can connect your private GitHub repo in one click on the next screen.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.skMuted)
 
             Picker("Machine role", selection: $initPreset) {
                 Text("Personal Mac (shared + personal)").tag("personal")
@@ -296,7 +302,7 @@ struct PopoverView: View {
 
             TextField("Private Git repo URL (optional, or connect GitHub next)", text: $initRemote)
                 .textFieldStyle(.roundedBorder)
-                .font(.caption)
+                .font(.system(size: 11))
 
             Button {
                 let profiles = initPreset == "work" ? "shared,work" : "shared,personal"
@@ -328,47 +334,10 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Suggestions")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.skMuted)
                 .textCase(.uppercase)
             ForEach(appState.visibleSuggestions) { suggestion in
                 suggestionCard(suggestion)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var autopilotSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Autopilot")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-            ForEach(appState.autopilotProjects) { p in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "airplane")
-                            .foregroundStyle(.blue)
-                            .font(.caption)
-                        Text(p.line)
-                            .font(.caption)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Button("Turn off") {
-                            Task { await appState.turnOffAutopilot(p) }
-                        }
-                        .controlSize(.small)
-                        .help("Turns Autopilot off and undoes its changes in this project")
-                    }
-                    ForEach(p.suggestions, id: \.self) { s in
-                        Text(s).font(.caption2).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let first = p.waiting.first {
-                        Text("Waiting: \(first)").font(.caption2).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
             }
         }
         .padding(.horizontal, 14)
@@ -380,30 +349,30 @@ struct PopoverView: View {
             HStack(spacing: 6) {
                 Image(systemName: "wand.and.stars")
                     .foregroundStyle(.blue)
-                    .font(.caption)
+                    .font(.system(size: 11))
                 Text(suggestionTitle(s))
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
             }
             Text(s.headline)
-                .font(.caption)
+                .font(.system(size: 11))
                 .fixedSize(horizontal: false, vertical: true)
             if expandedWhy.contains(s.id) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(s.steps, id: \.self) { step in
-                        Text("• \(step)").font(.caption2)
+                        Text("• \(step)").font(.system(size: 11))
                     }
                     if let thread = s.t3Thread {
-                        Text("T3 thread: \(thread)").font(.caption2).foregroundStyle(.secondary)
+                        Text("T3 thread: \(thread)").font(.system(size: 11)).foregroundStyle(Color.skMuted)
                     }
                     ForEach(s.tips, id: \.self) { tip in
-                        Text("Tip: \(tip)").font(.caption2).foregroundStyle(.secondary)
+                        Text("Tip: \(tip)").font(.system(size: 11)).foregroundStyle(Color.skMuted)
                     }
                     ForEach(s.learned ?? [], id: \.self) { line in
-                        Text("Learned: \(line)").font(.caption2).foregroundStyle(.secondary)
+                        Text("Learned: \(line)").font(.system(size: 11)).foregroundStyle(Color.skMuted)
                     }
                     ForEach(s.why, id: \.self) { why in
-                        Text("· \(why)").font(.caption2).foregroundStyle(.secondary)
+                        Text("· \(why)").font(.system(size: 11)).foregroundStyle(Color.skMuted)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -414,7 +383,8 @@ struct PopoverView: View {
                         appState.copySuggestion(s)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
+                    .foregroundStyle(.white)
+                    .controlSize(.small)
                     .help(s.copy ?? "")
                 }
                 Button(expandedWhy.contains(s.id) ? "Less" : "Why?") {
@@ -425,12 +395,12 @@ struct PopoverView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(.small)
                 Spacer()
                 Button("Dismiss") { appState.dismissSuggestion(s) }
                     .buttonStyle(.borderless)
-                    .controlSize(.mini)
-                    .foregroundStyle(.secondary)
+                    .controlSize(.small)
+                    .foregroundStyle(Color.skMuted)
                     .help("Hide until the work in this chat changes")
             }
         }
@@ -444,6 +414,179 @@ struct PopoverView: View {
         var parts = [s.project ?? "Unknown project", tool]
         if let current = s.current { parts.append(current.label) }
         return parts.joined(separator: " · ")
+    }
+
+    /// Height of the area under the tab bar, the same for every tab.
+    private static let tabHeight: CGFloat = 470
+
+    // MARK: - Autopilot tab
+
+    private var autopilotTab: some View {
+        let all = appState.autopilotCandidates
+        let on = all.rows.filter(\.isOn).sorted { a, b in
+            (a.state == .active ? 0 : 1, a.name) < (b.state == .active ? 0 : 1, b.name)
+        }
+        let off = all.rows.filter { !$0.isOn }
+        let room = max(0, 8 - on.count)
+        let shownOff = autopilotShowAll ? off : Array(off.prefix(room))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Autopilot sends simple work, like file searches, to a cheaper model. It stays off until you turn it on for a project.")
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if all.rows.isEmpty {
+                    Text("No projects yet. Projects show up here after you use Claude Code in them.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
+                } else if on.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Not on for any project yet")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Click Turn on… next to a project to see what would change. Nothing changes until you confirm.")
+                            .font(.system(size: 11))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if !on.isEmpty {
+                    autopilotGroupHeader("On (\(on.count))")
+                    ForEach(on) { autopilotRow($0) }
+                }
+                if !off.isEmpty {
+                    autopilotGroupHeader(on.isEmpty ? "Recent projects" : "Off (\(off.count))")
+                    ForEach(shownOff) { autopilotRow($0) }
+                }
+                HStack(spacing: 10) {
+                    if off.count > shownOff.count {
+                        Button("\(off.count - shownOff.count) more projects · Show") { autopilotShowAll = true }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    if all.hiddenTemporary > 0 {
+                        Text("\(all.hiddenTemporary) temporary folder\(all.hiddenTemporary == 1 ? "" : "s") hidden")
+                            .foregroundStyle(Color.skMuted)
+                    }
+                }
+                .font(.system(size: 11))
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func autopilotGroupHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.skMuted)
+            .textCase(.uppercase)
+            .padding(.top, 2)
+    }
+
+    private func autopilotRow(_ c: AutopilotCandidate) -> some View {
+        let previewing = appState.autopilotPreview?.project == c.project
+        let notice = appState.autopilotNotice?.project == c.project ? appState.autopilotNotice?.text : nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(c.name)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        autopilotDot(c.state)
+                        Text(notice ?? c.status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .help(c.detail)
+                Spacer(minLength: 8)
+                if c.isOn {
+                    Button("Turn off") { Task { await appState.turnOffAutopilot(path: c.project) } }
+                        .controlSize(.small)
+                        .disabled(appState.isLoadingAutopilot)
+                        .help("Removes only the settings Autopilot added in \(c.name)")
+                } else if previewing {
+                    Button("Cancel") { appState.autopilotPreview = nil }
+                        .controlSize(.small)
+                } else {
+                    Button("Turn on…") { Task { await appState.previewAutopilot(c) } }
+                        .controlSize(.small)
+                        .disabled(appState.isLoadingAutopilot)
+                        .help("Shows what would change first")
+                }
+            }
+            if previewing, let p = appState.autopilotPreview {
+                autopilotPreviewCard(p)
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(previewing ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func autopilotDot(_ state: AutopilotCandidate.State) -> some View {
+        switch state {
+        case .active:
+            Circle().fill(Color.green).frame(width: 8, height: 8)
+        case .waiting:
+            Circle().fill(Color.orange).frame(width: 8, height: 8)
+        case .off:
+            Circle().stroke(Color.skMuted, lineWidth: 1.2).frame(width: 8, height: 8)
+        }
+    }
+
+    private func autopilotPreviewCard(_ p: AutopilotPreview) -> some View {
+        let changes = p.plan.changes
+        return VStack(alignment: .leading, spacing: 6) {
+            if changes.isEmpty {
+                (Text("Right now: ").bold() + Text("nothing changes. ")
+                    + Text(p.plan.brief?.first.map { "\($0) first." } ?? "Autopilot waits for more history."))
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("After that it may add:")
+                    .font(.system(size: 11, weight: .semibold))
+                ForEach([
+                    "A search helper on a cheaper model (.claude/agents/samekit-searcher.md)",
+                    "One marked line in CLAUDE.md",
+                    "A default model, only if it fits (.claude/settings.local.json)",
+                ], id: \.self) { line in
+                    Text("• \(line)")
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("This adds now:")
+                    .font(.system(size: 11, weight: .semibold))
+                ForEach(changes, id: \.self) { line in
+                    Text("• \(line)")
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text("Turn off anytime. Autopilot removes only the settings it added; your code and notes stay as they are.")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.skMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { appState.autopilotPreview = nil }
+                    .controlSize(.small)
+                Button("Turn on") { Task { await appState.turnOnAutopilot(p) } }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(.white)
+                    .disabled(appState.isLoadingAutopilot)
+            }
+        }
     }
 
     // MARK: - Usage tab
@@ -470,31 +613,34 @@ struct PopoverView: View {
                 }
                 if let r = appState.usageReport {
                     Text("\(r.sessions) sessions · \(r.responses.formatted()) responses · \(compactTokens(r.tokens.total)) tokens")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                     if r.tokens.total > 0 {
                         Text("Cache reads \(percent(r.tokens.cacheRead, of: r.tokens.total)): mostly re-reading long chats.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                     }
                     if let t3 = r.t3 {
                         Text("Through T3 Code: \(compactTokens(t3.tokens.total)) tokens in \(t3.threads) thread\(t3.threads == 1 ? "" : "s"), counted under each tool below.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                     }
                     usageHeader("By task type")
+                    let taskMax = r.byTask.map(\.tokens.total).max() ?? 0
                     ForEach(r.byTask) { row in
-                        usageRow(
+                        taskBarRow(
                             title: row.label,
-                            detail: row.topModel.map { "\($0) \(row.topModelPercent)%" },
+                            hover: "\(compactTokens(row.tokens.total)) tokens" + (row.topModel.map { " · mostly \($0) (\(row.topModelPercent)%)" } ?? ""),
                             tokens: row.tokens.total,
-                            total: r.tokens.total
+                            total: r.tokens.total,
+                            longest: taskMax
                         )
                     }
                     usageHeader("By tool and model")
                     ForEach(r.byModel) { row in
                         usageRow(
                             title: "\(row.harnessName) · \(row.model)\(row.effort.map { " (\($0))" } ?? "")",
+                            color: Color.skSlate,
                             detail: row.subagent ? "subagents" : nil,
                             tokens: row.tokens.total,
                             total: r.tokens.total
@@ -502,18 +648,18 @@ struct PopoverView: View {
                     }
                     ForEach(r.noTokens) { row in
                         Text("\(row.harnessName): \(row.responses) responses, no token counts recorded")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                     }
                     if !r.notRead.isEmpty {
                         Text("Not read (off in Hand off settings): \(r.notRead.joined(separator: ", "))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                     }
                 } else if !appState.isLoadingUsage {
                     Text("No usage yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                 }
             }
             .padding(.horizontal, 14)
@@ -528,28 +674,53 @@ struct PopoverView: View {
     private func usageHeader(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.skMuted)
             .textCase(.uppercase)
             .padding(.top, 4)
     }
 
-    private func usageRow(title: String, detail: String?, tokens: UInt64, total: UInt64) -> some View {
+    /// One line, as in the demo: label, a colored bar on a track, and the percent.
+    private func taskBarRow(title: String, hover: String, tokens: UInt64, total: UInt64, longest: UInt64) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11))
+                .lineLimit(1)
+                .frame(width: 118, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.skTrack)
+                    Capsule()
+                        .fill(Color.taskColor(title))
+                        .frame(width: longest > 0 ? max(4, geo.size.width * CGFloat(Double(tokens) / Double(longest))) : 0)
+                }
+            }
+            .frame(height: 7)
+            Text(percent(tokens, of: total))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Color.skMuted)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .frame(height: 18)
+        .help(hover)
+    }
+
+    private func usageRow(title: String, color: Color, detail: String?, tokens: UInt64, total: UInt64) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(title).font(.caption).lineLimit(1)
+                Text(title).font(.system(size: 11)).lineLimit(1)
                 Spacer()
                 Text("\(compactTokens(tokens)) · \(percent(tokens, of: total))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Color.skMuted)
             }
             GeometryReader { geo in
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.blue.opacity(0.55))
+                    .fill(color)
                     .frame(width: total > 0 ? geo.size.width * CGFloat(Double(tokens) / Double(total)) : 0)
             }
             .frame(height: 4)
             if let detail {
-                Text(detail).font(.caption2).foregroundStyle(.secondary)
+                Text(detail).font(.system(size: 11)).foregroundStyle(Color.skMuted)
             }
         }
     }
@@ -571,22 +742,22 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Needs attention")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.skMuted)
                 .textCase(.uppercase)
 
             ForEach(appState.handoffWarnings) { warning in
                 HStack(spacing: 8) {
                     Image(systemName: "hourglass")
                         .foregroundStyle(.orange)
-                        .font(.caption)
+                        .font(.system(size: 11))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(warning.message)
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .fixedSize(horizontal: false, vertical: true)
                         if let title = warning.title, !title.isEmpty {
                             Text(title)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.skMuted)
                                 .lineLimit(1)
                         }
                     }
@@ -609,14 +780,14 @@ struct PopoverView: View {
                     HStack {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                            .font(.caption)
+                            .font(.system(size: 11))
                         Text("Conflict: \(conflict.item)")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
                     HStack(spacing: 6) {
                         Text("Keep:")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                         ForEach(conflict.sides) { side in
                             Button(side.source) {
                                 Task {
@@ -638,9 +809,9 @@ struct PopoverView: View {
                     HStack {
                         Image(systemName: "key.fill")
                             .foregroundStyle(.yellow)
-                            .font(.caption)
+                            .font(.system(size: 11))
                         Text("\(missing.secretName) (mcp:\(missing.server))")
-                            .font(.caption.weight(.medium))
+                            .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
                     }
                     HStack(spacing: 6) {
@@ -652,7 +823,7 @@ struct PopoverView: View {
                             )
                         )
                         .textFieldStyle(.roundedBorder)
-                        .font(.caption)
+                        .font(.system(size: 11))
 
                         Button("Save") {
                             let val = secretDrafts[missing.secretName] ?? ""
@@ -660,6 +831,7 @@ struct PopoverView: View {
                             Task { await appState.saveSecret(name: missing.secretName, value: val) }
                         }
                         .buttonStyle(.borderedProminent)
+                    .foregroundStyle(.white)
                         .controlSize(.small)
                         .disabled((secretDrafts[missing.secretName] ?? "").isEmpty)
                     }
@@ -672,13 +844,13 @@ struct PopoverView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "person.badge.key.fill")
                         .foregroundStyle(Color(red: 0.06, green: 0.46, blue: 0.43))
-                        .font(.caption)
+                        .font(.system(size: 11))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(oauth.server) in \(oauth.harnessDisplayName)")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text(oauthActionHint(oauth))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                             .lineLimit(1)
                     }
                     Spacer()
@@ -686,6 +858,7 @@ struct PopoverView: View {
                         appState.signInToOauth(oauth)
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(.white)
                     .tint(Color(red: 0.06, green: 0.46, blue: 0.43))
                     .controlSize(.mini)
 
@@ -743,7 +916,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Profiles on this Mac")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.skMuted)
                     .textCase(.uppercase)
 
                 VStack(spacing: 6) {
@@ -763,10 +936,10 @@ struct PopoverView: View {
                                         )
                                     Text(profile.name)
                                         .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(profile.active ? .primary : .secondary)
+                                        .foregroundStyle(profile.active ? Color.skText : Color.skMuted)
                                     Text("\(profile.totalCount)")
                                         .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(Color.skMuted)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -829,8 +1002,8 @@ struct PopoverView: View {
 
                 HStack {
                     Text("New items default to")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                     Spacer()
                     Menu(status.defaultProfile) {
                         ForEach(status.profiles) { profile in
@@ -849,7 +1022,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Harnesses")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.skMuted)
                     .textCase(.uppercase)
 
                 ForEach(status.harnesses) { h in
@@ -870,20 +1043,20 @@ struct PopoverView: View {
 
                         Text(h.displayName)
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(h.enabled ? .primary : .secondary)
+                            .foregroundStyle(h.enabled ? Color.skText : Color.skMuted)
                         Spacer()
                         if h.enabled {
                             Text("\(h.skillCount) skills · \(h.ruleCount) rules · \(h.mcpCount) MCPs")
                                 .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.skMuted)
                         } else if h.detected {
                             Text("Paused")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.skMuted)
                         } else {
                             Text("Not installed")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.skMuted)
                         }
                     }
                     .padding(.vertical, 2)
@@ -894,11 +1067,11 @@ struct PopoverView: View {
                 Divider()
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.branch")
-                        .font(.caption)
+                        .font(.system(size: 11))
                         .foregroundStyle(profileColor("shared"))
                     Text(remote)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.skMuted)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
@@ -923,16 +1096,16 @@ struct PopoverView: View {
     private var handoffSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Switch AI tools mid-task: pick a session, click Hand off, then paste into the other tool as your first message.")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.skText)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach(appState.handoffWarnings.prefix(2)) { warning in
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .font(.system(size: 11))
                     Text("\(warning.message) Hand it off?")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
@@ -948,7 +1121,7 @@ struct PopoverView: View {
                 HStack {
                     Text("Recent sessions")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.skMuted)
                         .textCase(.uppercase)
                     Spacer()
                     if appState.isLoadingHandoffs {
@@ -959,18 +1132,18 @@ struct PopoverView: View {
                             Task { await appState.refreshHandoffs() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.caption)
+                                .font(.system(size: 11))
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.skMuted)
                         .help("Reload sessions")
                     }
                 }
 
                 if appState.handoffSessions.isEmpty && !appState.isLoadingHandoffs {
                     Text("No sessions in the last 7 days.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                 }
 
                 ScrollView {
@@ -981,7 +1154,7 @@ struct PopoverView: View {
                         }
                     }
                 }
-                .frame(minHeight: min(CGFloat(appState.handoffSessions.count), 8) * 46, maxHeight: 320)
+                .frame(minHeight: 120, maxHeight: .infinity)
             }
 
             Divider()
@@ -989,7 +1162,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Hand off from")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.skMuted)
                     .textCase(.uppercase)
                 ForEach(AppState.handoffHarnessOptions, id: \.id) { option in
                     let on = appState.isHandoffHarnessOn(option.id)
@@ -1007,12 +1180,12 @@ struct PopoverView: View {
                         .help(on ? "Stop handing off from \(option.name)" : "Hand off from \(option.name)")
                         Text(option.name)
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(on ? .primary : .secondary)
+                            .foregroundStyle(on ? Color.skText : Color.skMuted)
                     }
                 }
                 Text("Separate from sync. A handoff saves .samekit/handoff.md in the project and copies a resume prompt to paste into the next harness.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.skMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1048,17 +1221,17 @@ struct PopoverView: View {
                 HStack(spacing: 6) {
                     Text(session.projectName)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(session.projectExists ? .primary : .secondary)
+                        .foregroundStyle(session.projectExists ? Color.skText : Color.skMuted)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(session.harnessName)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.skMuted)
                         .lineLimit(1)
                 }
                 Text(handoffDetail(session))
-                    .font(.caption)
-                    .foregroundStyle(warned ? Self.warningText : .secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(warned ? Self.warningText : Color.skMuted)
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
@@ -1085,7 +1258,8 @@ struct PopoverView: View {
         .disabled(appState.handoffInProgress != nil || !session.projectExists || session.error != nil)
         .help(handoffHelp(session))
         if featured {
-            button.buttonStyle(.borderedProminent).tint(Self.handoffGreen)
+            button.buttonStyle(.borderedProminent)
+                    .foregroundStyle(.white).tint(Self.handoffGreen)
         } else {
             button.buttonStyle(.bordered)
         }
@@ -1110,17 +1284,18 @@ struct PopoverView: View {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text("Updating… SameKit will close and reopen.")
-                            .font(.caption)
+                            .font(.system(size: 11))
                     }
                 } else {
                     Text("You have \(UpdateChecker.currentVersion).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                     HStack(spacing: 6) {
                         Button(appState.updateInstallsWithHomebrew ? "Update" : "Download") {
                             appState.installUpdate()
                         }
                         .buttonStyle(.borderedProminent)
+                    .foregroundStyle(.white)
                         .controlSize(.small)
                         .help(appState.updateInstallsWithHomebrew
                               ? "Update with Homebrew, then reopen SameKit"
@@ -1142,7 +1317,7 @@ struct PopoverView: View {
                         .font(.system(size: 10, weight: .semibold))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.skMuted)
                 .help("Later")
             }
         }
@@ -1164,8 +1339,8 @@ struct PopoverView: View {
                 Text("Copied the \(handoff.projectName) handoff")
                     .font(.system(size: 12, weight: .semibold))
                 Text("Open another AI tool in \(handoff.projectName) and paste (⌘V) as your first message.")
-                    .font(.caption)
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.skText)
                     .fixedSize(horizontal: false, vertical: true)
                 if handoff.handoffPath != nil {
                     Button("Show file") {
@@ -1184,7 +1359,7 @@ struct PopoverView: View {
                     .font(.system(size: 10, weight: .semibold))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.skMuted)
             .help("Dismiss")
         }
         .padding(10)
@@ -1236,26 +1411,26 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.branch")
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .foregroundStyle(profileColor("shared"))
                 Text("Connect Private Git Sync")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 11, weight: .semibold))
                 Spacer()
                 if compactBanner {
                     Button {
                         appState.promptConnectGit = false
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.skMuted)
                     }
                     .buttonStyle(.plain)
                 }
             }
 
             Text("Sign in to your personal GitHub.com account (stored isolated in ~/.samekit/gh-auth so your work git and gh stay untouched), or paste any private Git URL.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.skMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let gh = appState.ghAuth, gh.authenticated, let user = gh.username {
@@ -1268,7 +1443,7 @@ struct PopoverView: View {
                                 ProgressView().controlSize(.mini)
                             }
                             Text(appState.isConnectingGit ? "Connecting..." : "Connect @\(user)/samekit-store")
-                                .font(.caption.weight(.semibold))
+                                .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundStyle(syncButtonForeground)
                         .padding(.horizontal, 10)
@@ -1299,7 +1474,7 @@ struct PopoverView: View {
                         appState.openGitHubLoginInTerminal()
                     } label: {
                         Text("Sign in to Personal GitHub")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(syncButtonForeground)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
@@ -1317,8 +1492,8 @@ struct PopoverView: View {
                         showCustomURLInput.toggle()
                     }
                     .buttonStyle(.plain)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.skMuted)
                 }
             }
 
@@ -1326,13 +1501,14 @@ struct PopoverView: View {
                 HStack(spacing: 6) {
                     TextField("https://github.com/you/samekit-store.git", text: $customRemoteURL)
                         .textFieldStyle(.roundedBorder)
-                        .font(.caption)
+                        .font(.system(size: 11))
 
                     Button("Connect") {
                         let url = customRemoteURL
                         Task { await appState.connectWithCustomURL(url) }
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(.white)
                     .tint(profileColor("shared"))
                     .controlSize(.small)
                     .disabled(customRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isConnectingGit)
@@ -1346,7 +1522,9 @@ struct PopoverView: View {
         )
     }
 
-    private func librarySection(status: StatusReport) -> some View {
+    /// `fill` stretches the list to the bottom of the tab; the invisible sizing copy keeps
+    /// its fixed height, so it doesn't grow the popover.
+    private func librarySection(status: StatusReport, fill: Bool = false) -> some View {
         let localProfile = appState.primaryLocalProfile
         let filtered = appState.libraryRows.filter { row in
             let matchesKind = libraryFilter.kindKey == nil || row.kind == libraryFilter.kindKey
@@ -1382,8 +1560,8 @@ struct PopoverView: View {
             if let plural = libraryFilter.cliPlural, !filtered.isEmpty {
                 HStack(spacing: 6) {
                     Text("Move all \(plural):")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.skMuted)
                     Spacer()
                     Button("All to shared") {
                         Task { await appState.moveAll(kind: plural, to: "shared") }
@@ -1406,12 +1584,12 @@ struct PopoverView: View {
 
             TextField("Filter skills, rules, MCPs...", text: $searchText)
                 .textFieldStyle(.roundedBorder)
-                .font(.caption)
+                .font(.system(size: 11))
 
             if filtered.isEmpty {
                 Text("No matching items in store.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.skMuted)
                     .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
             } else {
                 ScrollView(.vertical) {
@@ -1427,8 +1605,8 @@ struct PopoverView: View {
                                         .font(.system(size: 12, weight: .medium))
                                         .lineLimit(1)
                                     Text(row.kind)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.skMuted)
                                 }
                                 Spacer()
 
@@ -1455,7 +1633,7 @@ struct PopoverView: View {
                                 } label: {
                                     Image(systemName: "eye.slash")
                                         .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(Color.skMuted)
                                 }
                                 .buttonStyle(.plain)
                                 .help("Ignore \(row.key) on this Mac")
@@ -1465,21 +1643,21 @@ struct PopoverView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                .frame(height: 310)
+                .frame(minHeight: 120, maxHeight: fill ? .infinity : 310)
             }
 
             if !status.ignoredItems.isEmpty {
                 Divider()
                 Text("Ignored on this Mac")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.skMuted)
                     .textCase(.uppercase)
 
                 ForEach(status.ignoredItems, id: \.self) { item in
                     HStack {
                         Text(item)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.skMuted)
                         Spacer()
                         Button("Restore") {
                             Task { await appState.restoreIgnoredItem(item) }
@@ -1492,6 +1670,7 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+        .frame(maxHeight: fill ? .infinity : nil, alignment: .top)
     }
 
     private func profileColor(_ profile: String) -> Color {
@@ -1526,7 +1705,7 @@ struct PopoverView: View {
         return Button(action: action) {
             Text(title)
                 .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? profilePillForeground(title) : .secondary)
+                .foregroundStyle(selected ? profilePillForeground(title) : Color.skMuted)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(
@@ -1541,33 +1720,33 @@ struct PopoverView: View {
         HStack(spacing: 10) {
             Toggle("Auto-sync", isOn: $appState.autoSyncEnabled)
                 .toggleStyle(.checkbox)
-                .font(.caption)
+                .font(.system(size: 11))
 
             Toggle(
-                "Login",
+                "Open at login",
                 isOn: Binding(
                     get: { appState.launchAtLogin },
                     set: { appState.toggleLaunchAtLogin($0) }
                 )
             )
             .toggleStyle(.checkbox)
-            .font(.caption)
+            .font(.system(size: 11))
 
             Spacer()
 
-            Button("Store") {
+            Button("Open store") {
                 appState.openStoreInFinder()
             }
             .buttonStyle(.plain)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11))
+            .foregroundStyle(Color.skMuted)
 
             Button("Quit") {
                 NSApplication.shared.terminate(nil)
             }
             .buttonStyle(.plain)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11))
+            .foregroundStyle(Color.skMuted)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)

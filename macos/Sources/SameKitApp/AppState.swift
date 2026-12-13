@@ -42,6 +42,11 @@ final class AppState: ObservableObject {
     @Published var optimizeSuggestions: [OptimizeSuggestion] = []
     /// Projects with Autopilot on.
     @Published var autopilotProjects: [AutopilotProject] = []
+    /// Shown in the Usage tab before Autopilot is turned on for a project.
+    @Published var autopilotPreview: AutopilotPreview?
+    @Published var isLoadingAutopilot = false
+    /// A short note on a row just turned off, shown for a few seconds.
+    @Published var autopilotNotice: (project: String, text: String)?
     @Published var dismissedSuggestions: Set<String> =
         Set(UserDefaults.standard.stringArray(forKey: "samekit.optimizeDismissed") ?? [])
     @Published var usageReport: UsageReport?
@@ -695,8 +700,94 @@ final class AppState: ObservableObject {
 
     /// Turns Autopilot off for a project; samekit undoes every change it made there.
     func turnOffAutopilot(_ project: AutopilotProject) async {
-        _ = try? await bridge.runRaw(["optimize", "autopilot", "off", "--project", project.project])
-        autopilotProjects.removeAll { $0.project == project.project }
+        await turnOffAutopilot(path: project.project)
+    }
+
+    func turnOffAutopilot(path: String) async {
+        isLoadingAutopilot = true
+        defer { isLoadingAutopilot = false }
+        _ = try? await bridge.runRaw(["optimize", "autopilot", "off", "--project", path])
+        autopilotProjects.removeAll { $0.project == path }
+        autopilotNotice = (path, "Turned off · its settings were removed")
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if self?.autopilotNotice?.project == path { self?.autopilotNotice = nil }
+        }
+    }
+
+    /// Projects for the Autopilot tab: ones it's on for, then recent sessions' projects.
+    /// Temporary folders (worktrees, generated names, /tmp) are left out and counted.
+    var autopilotCandidates: (rows: [AutopilotCandidate], hiddenTemporary: Int) {
+        var out = autopilotProjects.map { p -> AutopilotCandidate in
+            let name = p.name ?? URL(fileURLWithPath: p.project).lastPathComponent
+            if !p.summary.isEmpty {
+                let text = p.summary.joined(separator: " · ")
+                return AutopilotCandidate(
+                    project: p.project, name: name, state: .active,
+                    status: text.prefix(1).uppercased() + text.dropFirst(),
+                    detail: ([p.project] + p.waiting).joined(separator: "\n")
+                )
+            }
+            let short = p.brief?.first ?? "needs more history"
+            return AutopilotCandidate(
+                project: p.project, name: name, state: .waiting,
+                status: "Waiting · \(short)",
+                detail: ([p.project] + p.waiting).joined(separator: "\n")
+            )
+        }
+        var seen = Set(out.map(\.project))
+        var hidden = 0
+        for s in handoffSessions.sorted(by: { $0.modified > $1.modified }) {
+            guard let p = s.project, !seen.contains(p) else { continue }
+            seen.insert(p)
+            if s.scratch || !s.projectExists || Self.isTemporaryFolder(p) {
+                hidden += 1
+                continue
+            }
+            out.append(AutopilotCandidate(
+                project: p, name: s.projectName, state: .off, status: "Off", detail: p
+            ))
+        }
+        return (out, hidden)
+    }
+
+    /// Worktrees, generated names like "xenodochial-sinoussi-672382", and temp folders.
+    static func isTemporaryFolder(_ path: String) -> Bool {
+        let temp = ["/tmp/", "/private/tmp/", "/private/var/folders/", "/var/folders/", "/.claude/worktrees/", "/worktrees/"]
+        if temp.contains(where: { path.contains($0) }) { return true }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.range(of: #"^[a-z]+-[a-z]+-\d{4,}$"#, options: .regularExpression) != nil
+    }
+
+    /// Asks samekit what Autopilot would change in a project, without changing anything.
+    func previewAutopilot(_ c: AutopilotCandidate) async {
+        isLoadingAutopilot = true
+        defer { isLoadingAutopilot = false }
+        do {
+            let plan: AutopilotPlan = try await bridge.runJSON(
+                ["optimize", "autopilot", "on", "--dry-run", "--project", c.project]
+            )
+            autopilotPreview = AutopilotPreview(project: c.project, name: c.name, plan: plan)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Turns Autopilot on for the previewed project, then reads its status back.
+    func turnOnAutopilot(_ preview: AutopilotPreview) async {
+        isLoadingAutopilot = true
+        defer { isLoadingAutopilot = false }
+        do {
+            _ = try await bridge.runRaw(["optimize", "autopilot", "on", "--project", preview.project])
+            autopilotPreview = nil
+            if let projects: [AutopilotProject] = try? await bridge.runJSON(
+                ["optimize", "autopilot", "status"]
+            ) {
+                autopilotProjects = projects
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     /// Hides a card until the session's work changes (a new task, lever or pick).

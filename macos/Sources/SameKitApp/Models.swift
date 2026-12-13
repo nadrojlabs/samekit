@@ -338,7 +338,7 @@ struct OptimizeSuggestion: Codable, Identifiable, Hashable {
         guard let copy else { return nil }
         let first = copy.split(separator: "\n").first.map(String.init) ?? copy
         if copy.contains("\n") { return "Copy \(first) …" }
-        return first.count > 28 ? "Copy sentence" : "Copy \(first)"
+        return first.count > 28 ? "Copy note for Claude" : "Copy \(first)"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -422,6 +422,8 @@ struct AutopilotProject: Codable, Identifiable, Hashable {
     let lastRun: UInt64
     let summary: [String]
     let waiting: [String]
+    /// Short forms of `waiting` ("Needs 2 more searches"); missing from older engines.
+    let brief: [String]?
     let suggestions: [String]
 
     var id: String { project }
@@ -433,9 +435,60 @@ struct AutopilotProject: Codable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case project, name, summary, waiting, suggestions
+        case project, name, summary, waiting, brief, suggestions
         case lastRun = "last_run"
     }
+}
+
+/// One change Autopilot would make (`samekit optimize autopilot on --dry-run --json`).
+struct AutopilotWant: Codable, Hashable {
+    let model: String
+    let name: String
+    let reason: String
+}
+
+/// What Autopilot would set up for a project now.
+struct AutopilotPlan: Codable, Hashable {
+    let searcher: AutopilotWant?
+    let defaultModel: AutopilotWant?
+    let waiting: [String]
+    let brief: [String]?
+    let suggestions: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case searcher, waiting, brief, suggestions
+        case defaultModel = "default_model"
+    }
+
+    /// The changes in words, for the preview card.
+    var changes: [String] {
+        var out: [String] = []
+        if let w = searcher { out.append("Send searches to \(w.name): \(w.reason).") }
+        if let w = defaultModel { out.append("Start new chats on \(w.name): \(w.reason).") }
+        return out
+    }
+}
+
+/// A project row in the Autopilot tab.
+struct AutopilotCandidate: Identifiable, Hashable {
+    enum State: Hashable { case off, waiting, active }
+    let project: String
+    let name: String
+    let state: State
+    /// One short line, such as "Searches on Haiku 5.5" or "Waiting · Needs 2 more searches".
+    let status: String
+    /// The full reason, for the row's tooltip.
+    let detail: String
+    var isOn: Bool { state != .off }
+    var id: String { project }
+}
+
+/// The preview shown before Autopilot is turned on for a project.
+struct AutopilotPreview: Identifiable, Hashable {
+    let project: String
+    let name: String
+    let plan: AutopilotPlan
+    var id: String { project }
 }
 
 struct UsageT3: Codable {

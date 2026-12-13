@@ -112,6 +112,8 @@ pub struct Plan {
     pub default_model: Option<Want>,
     /// Changes waiting on more evidence, and why.
     pub waiting: Vec<String>,
+    /// The same, cut to a few words each for the menu bar ("Needs 2 more searches").
+    pub brief: Vec<String>,
     /// Advice for tools Autopilot doesn't change, such as Orchestrator in Antigravity.
     pub suggestions: Vec<String>,
 }
@@ -122,6 +124,8 @@ pub fn plan(ev: &Evidence, tool: &ToolModels, history: &History) -> Plan {
     let Some(current) = ev.main_model().map(str::to_string) else {
         out.waiting
             .push("No Claude Code responses in this project in the last 30 days.".into());
+        out.brief
+            .push("No Claude Code chats here in 30 days".into());
         return out;
     };
     let current_rung = rung(&current).map(|r| r.rung).unwrap_or(0);
@@ -132,6 +136,11 @@ pub fn plan(ev: &Evidence, tool: &ToolModels, history: &History) -> Plan {
             out.waiting.push(format!(
                 "{}: {n} of the {MIN_RESPONSES} {label} responses needed in this project.",
                 capital(&label)
+            ));
+            out.brief.push(format!(
+                "Needs {} more {}",
+                MIN_RESPONSES - n,
+                noun(task, MIN_RESPONSES - n)
             ));
             return None;
         }
@@ -182,6 +191,8 @@ pub fn plan(ev: &Evidence, tool: &ToolModels, history: &History) -> Plan {
                 capital(&label),
                 pick.name
             ));
+            out.brief
+                .push(format!("Try {} for {} first", pick.name, noun(task, 2)));
             return None;
         };
         Some(Want {
@@ -215,6 +226,25 @@ pub fn plan(ev: &Evidence, tool: &ToolModels, history: &History) -> Plan {
         ));
     }
     out
+}
+
+/// A short name for a task type's responses, for one-line statuses.
+fn noun(task: TaskType, count: usize) -> &'static str {
+    let one = count == 1;
+    match task {
+        TaskType::SearchRead if one => "search",
+        TaskType::SearchRead => "searches",
+        TaskType::SmallEdit if one => "small edit",
+        TaskType::SmallEdit => "small edits",
+        TaskType::StandardBuild if one => "building response",
+        TaskType::StandardBuild => "building responses",
+        TaskType::Debug if one => "debugging response",
+        TaskType::Debug => "debugging responses",
+        TaskType::PlanDecide if one => "planning response",
+        TaskType::PlanDecide => "planning responses",
+        TaskType::WritingForPeople if one => "writing response",
+        TaskType::WritingForPeople => "writing responses",
+    }
 }
 
 fn capital(s: &str) -> String {
@@ -260,6 +290,9 @@ pub struct ProjectState {
     /// The current setup, in words, for the menu bar.
     pub summary: Vec<String>,
     pub waiting: Vec<String>,
+    /// Short forms of `waiting`, for the menu bar.
+    #[serde(default)]
+    pub brief: Vec<String>,
     #[serde(default)]
     pub suggestions: Vec<String>,
 }
@@ -437,6 +470,8 @@ pub fn apply(
                         "Searches: {} already exists and isn't samekit's, so it was left alone.",
                         agent_path.display()
                     ));
+                    st.brief
+                        .push("A searcher file of yours is already there".into());
                 } else {
                     let content = agent_file(&w.model, &w.name);
                     backup(paths, &agent_path)?;
@@ -752,6 +787,7 @@ pub fn tune(
         return Ok((p, Vec::new()));
     };
     st.waiting = p.waiting.clone();
+    st.brief = p.brief.clone();
     st.suggestions = p.suggestions.clone();
     let lines = apply(paths, project, &p, st)?;
     st.last_run = now();

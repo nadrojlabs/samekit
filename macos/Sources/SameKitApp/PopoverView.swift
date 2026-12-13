@@ -85,6 +85,11 @@ struct PopoverView: View {
                     Divider()
                 }
 
+                if !appState.autopilotProjects.isEmpty {
+                    autopilotSection
+                    Divider()
+                }
+
                 if appState.promptConnectGit && (status.gitRemote == nil || status.gitRemote?.isEmpty == true) {
                     connectGitCard(compactBanner: true)
                     Divider()
@@ -321,6 +326,43 @@ struct PopoverView: View {
                 .textCase(.uppercase)
             ForEach(appState.visibleSuggestions) { suggestion in
                 suggestionCard(suggestion)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var autopilotSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Autopilot")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            ForEach(appState.autopilotProjects) { p in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "airplane")
+                            .foregroundStyle(.blue)
+                            .font(.caption)
+                        Text(p.line)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Turn off") {
+                            Task { await appState.turnOffAutopilot(p) }
+                        }
+                        .controlSize(.small)
+                        .help("Turns Autopilot off and undoes its changes in this project")
+                    }
+                    ForEach(p.suggestions, id: \.self) { s in
+                        Text(s).font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let first = p.waiting.first {
+                        Text("Waiting: \(first)").font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
         .padding(.horizontal, 14)

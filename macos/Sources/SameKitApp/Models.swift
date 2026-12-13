@@ -415,6 +415,29 @@ struct UsageNoTokens: Codable, Identifiable, Hashable {
 }
 
 /// `samekit usage --json`.
+/// A project with Autopilot on (`samekit optimize autopilot status --json`).
+struct AutopilotProject: Codable, Identifiable, Hashable {
+    let project: String
+    let name: String?
+    let lastRun: UInt64
+    let summary: [String]
+    let waiting: [String]
+    let suggestions: [String]
+
+    var id: String { project }
+
+    /// "Autopilot · voice-ai: searches on Haiku 5.5, new chats on Sonnet 5.5"
+    var line: String {
+        let setup = summary.isEmpty ? "no changes yet" : summary.joined(separator: ", ")
+        return "\(name ?? project): \(setup)"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case project, name, summary, waiting, suggestions
+        case lastRun = "last_run"
+    }
+}
+
 struct UsageT3: Codable {
     let threads: Int
     let sessions: Int

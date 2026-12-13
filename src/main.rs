@@ -280,6 +280,17 @@ enum OptimizeCommands {
         #[arg(long, default_value = "claude")]
         tool: Harness,
     },
+    /// Keep Claude Code's setup for a project matched to how you work there (opt-in)
+    Autopilot {
+        #[arg(value_enum)]
+        action: AutopilotAction,
+        /// The project (defaults to the one around the current folder)
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// With on or run: show what it would change without changing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Show what samekit has learned from your choices and results
     Learned {
         /// Count warning signs again now instead of using the last count
@@ -289,6 +300,18 @@ enum OptimizeCommands {
         #[arg(long, conflicts_with = "refresh")]
         reset: bool,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum AutopilotAction {
+    /// Turn it on for the project and set things up from its history
+    On,
+    /// Turn it off and undo every change it made
+    Off,
+    /// Show the current setup and what's waiting on more history
+    Status,
+    /// Re-tune now instead of waiting for the background pass
+    Run,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -672,6 +695,14 @@ fn main() -> Result<()> {
             action,
         } => {
             use samekit::optimize::{models as m, statusline as sl, suggest as sg};
+            if let Some(OptimizeCommands::Autopilot {
+                action: ap,
+                project,
+                dry_run,
+            }) = action
+            {
+                return autopilot_command(&paths, ap, project, dry_run, cli.json);
+            }
             if let Some(OptimizeCommands::Learned { refresh, reset }) = action {
                 use samekit::optimize::learn;
                 if reset {
@@ -766,6 +797,12 @@ fn main() -> Result<()> {
                         sg::live(d, s, project, sref.modified)
                     })
                     .collect();
+                // Autopilot's background re-tune, for projects not tuned in a while.
+                for project in samekit::optimize::autopilot::due(&paths) {
+                    let _ = samekit::optimize::autopilot::tune(
+                        &paths, &project, &tools, &history, false,
+                    );
+                }
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&out)?);
                 } else if out.is_empty() {
@@ -1817,4 +1854,171 @@ fn capitalize(s: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+fn autopilot_command(
+    paths: &SameKitPaths,
+    action: AutopilotAction,
+    project: Option<PathBuf>,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    use samekit::optimize::{autopilot as ap, learn, models as m};
+    let root = |dir: PathBuf| -> PathBuf {
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        samekit::handoff::project::project_root(&dir, &paths.home).unwrap_or(dir)
+    };
+    let project = match project {
+        Some(p) => Some(root(p)),
+        None if action == AutopilotAction::Status => None,
+        None => Some(root(std::env::current_dir()?)),
+    };
+    let print_plan = |p: &ap::Plan, lines: &[String]| {
+        for l in lines {
+            println!("  - {l}");
+        }
+        for w in &p.waiting {
+            println!("  Waiting: {w}");
+        }
+        for s in &p.suggestions {
+            println!("  Suggestion: {s}");
+        }
+    };
+    match action {
+        AutopilotAction::On | AutopilotAction::Run => {
+            let project = project.expect("set above");
+            let harnesses = load_machine_config(&paths.machine_config)
+                .map(|c| c.handoff_harnesses)
+                .unwrap_or_default();
+            let history = learn::load_fresh(&paths.home, &harnesses);
+            let tools = m::assemble(&m::gather_with(&paths.home, false, true));
+            let enabled = ap::State::load(paths).projects.contains_key(&project);
+            if dry_run {
+                let (p, _) = ap::tune(paths, &project, &tools, &history, true)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&p)?);
+                    return Ok(());
+                }
+                println!("Autopilot for {} would:", project.display());
+                let mut lines = Vec::new();
+                if let Some(w) = &p.searcher {
+                    lines.push(format!("send searches to {}: {}.", w.name, w.reason));
+                }
+                if let Some(w) = &p.default_model {
+                    lines.push(format!("start new chats on {}: {}.", w.name, w.reason));
+                }
+                if lines.is_empty() {
+                    lines.push("change nothing yet.".into());
+                }
+                print_plan(&p, &lines);
+                return Ok(());
+            }
+            if action == AutopilotAction::Run && !enabled {
+                anyhow::bail!(
+                    "Autopilot is off for {}. Turn it on with `samekit optimize autopilot on`, or preview with `--dry-run`.",
+                    project.display()
+                );
+            }
+            if action == AutopilotAction::On && !ap::enable(paths, &project)? {
+                println!("Autopilot is already on for {}.", project.display());
+            }
+            let (p, lines) = ap::tune(paths, &project, &tools, &history, false)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"plan": p, "changes": lines})
+                    )?
+                );
+                return Ok(());
+            }
+            if action == AutopilotAction::On {
+                println!(
+                    "Autopilot is on for {}. It re-tunes every 6 hours while the menu bar runs, and `samekit optimize autopilot off` undoes everything.",
+                    project.display()
+                );
+            }
+            if lines.is_empty() {
+                println!("No changes this time.");
+            }
+            print_plan(&p, &lines);
+            println!("Log: {}", ap::log_path(paths).display());
+        }
+        AutopilotAction::Off => {
+            let project = project.expect("set above");
+            match ap::disable(paths, &project)? {
+                None => println!("Autopilot wasn't on for {}.", project.display()),
+                Some(lines) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&lines)?);
+                        return Ok(());
+                    }
+                    println!("Autopilot is off for {}.", project.display());
+                    for l in lines {
+                        println!("  - {l}");
+                    }
+                }
+            }
+        }
+        AutopilotAction::Status => {
+            let state = ap::State::load(paths);
+            let rows: Vec<serde_json::Value> = state
+                .projects
+                .iter()
+                .filter(|(p, _)| project.as_ref().is_none_or(|want| want == *p))
+                .map(|(p, st)| {
+                    serde_json::json!({
+                        "project": p,
+                        "name": p.file_name().map(|n| n.to_string_lossy().into_owned()),
+                        "enabled_at": st.enabled_at,
+                        "last_run": st.last_run,
+                        "summary": st.summary,
+                        "waiting": st.waiting,
+                        "suggestions": st.suggestions,
+                    })
+                })
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            if rows.is_empty() {
+                println!(
+                    "Autopilot is off{}. Turn it on in a project with `samekit optimize autopilot on`.",
+                    project
+                        .as_ref()
+                        .map(|p| format!(" for {}", p.display()))
+                        .unwrap_or_default()
+                );
+                return Ok(());
+            }
+            for (p, st) in state
+                .projects
+                .iter()
+                .filter(|(p, _)| project.as_ref().is_none_or(|want| want == *p))
+            {
+                let setup = if st.summary.is_empty() {
+                    "no changes yet".to_string()
+                } else {
+                    st.summary.join(", ")
+                };
+                println!(
+                    "{}: {setup} (last tuned {})",
+                    p.display(),
+                    if st.last_run == 0 {
+                        "never".into()
+                    } else {
+                        ap::utc(st.last_run)
+                    }
+                );
+                for w in &st.waiting {
+                    println!("  Waiting: {w}");
+                }
+                for s in &st.suggestions {
+                    println!("  Suggestion: {s}");
+                }
+            }
+        }
+    }
+    Ok(())
 }

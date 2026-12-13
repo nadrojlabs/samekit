@@ -524,6 +524,8 @@ Researched on 2026-12-12 against the vendors' docs, Codex's and T3 Code's source
 
 7. **Autopilot's file formats.** Confirm before milestone 11, against each tool's current docs: that Codex agent files in `~/.codex/agents/` and Grok Build agent files accept a pinned model, and whether a Claude Code hook can change the model of a running chat (as far as is known, hooks can add text to a chat but not switch its model).
 
+9. **Autopilot for Antigravity.** Milestone 11 suggests Orchestrator for Antigravity projects and changes nothing there. Find out whether the Antigravity CLI's `settings.json` (or the app's own settings) accepts a default model, and whether Antigravity has an agent file that pins a model, before Autopilot writes anything for it. Codex agent files and project defaults, and Grok Build agent files, are still unconfirmed too (question 7), so milestone 11 changes Claude Code only.
+
 8. **How cache reads count against plans.** Most tokens in long chats are cache reads, which the API bills at a fraction of normal input. No vendor says how they weigh against subscription limits, so "compacting cut tokens by 80%" may be a much smaller cut in plan usage. Check with Claude Code's and Codex's limit readings: the same work in a compacted and an uncompacted chat.
 
 Settled: model lists come from the tools at runtime (`agy models`, Codex's model cache, logs, settings; T3's catalog only as a fallback), with a small built-in ladder as the fallback. Grok Build records no token counts, so it reports task types and models only.

@@ -118,13 +118,24 @@ enum Commands {
         warnings: bool,
     },
 
-    /// Match models, effort and context to each task (suggestions arrive in a later release)
+    /// Suggest the model, effort and context that fit the work in front of you (suggestions only)
     Optimize {
+        /// What you're about to do, e.g. "write unit tests for the upload client"
+        task: Option<String>,
         /// List the models each tool lets you pick, light to heavy, and where that came from
-        #[arg(long)]
+        #[arg(long, conflicts_with = "task")]
         models: bool,
-        /// With --models: ask Antigravity again instead of using today's cached list
-        #[arg(long, requires = "models")]
+        /// Show the signals behind the suggestion
+        #[arg(long)]
+        why: bool,
+        /// Look at this session (full id or unique prefix) instead of the newest one here
+        #[arg(long, value_name = "ID", conflicts_with = "task")]
+        session: Option<String>,
+        /// Don't copy the command or sentence to the clipboard
+        #[arg(long)]
+        no_clipboard: bool,
+        /// Ask Antigravity for its model list again instead of using today's cached one
+        #[arg(long)]
         refresh: bool,
     },
 
@@ -606,19 +617,102 @@ fn main() -> Result<()> {
             }
         }
 
-        Commands::Optimize { models, refresh } => {
-            if !models {
-                println!(
-                    "Suggestions per task arrive in a later release. For now:\n  samekit optimize --models   models each tool lets you pick\n  samekit usage               where your plan's tokens went"
-                );
+        Commands::Optimize {
+            task,
+            models,
+            why,
+            session,
+            no_clipboard,
+            refresh,
+        } => {
+            use samekit::optimize::{models as m, suggest as sg};
+            if models {
+                let tools = m::assemble(&m::gather(&paths.home, refresh));
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&tools)?);
+                } else {
+                    print!("{}", m::render(&tools));
+                }
                 return Ok(());
             }
-            let gathered = samekit::optimize::models::gather(&paths.home, refresh);
-            let tools = samekit::optimize::models::assemble(&gathered);
+            if let Some(text) = task {
+                let tools = m::assemble(&m::gather(&paths.home, refresh));
+                let Some((kind, picks)) = sg::for_text(&text, &tools) else {
+                    println!("Couldn't tell what kind of task that is. Try a few more words.");
+                    return Ok(());
+                };
+                if cli.json {
+                    let picks: Vec<_> = picks
+                        .iter()
+                        .map(|(tool, p)| serde_json::json!({"tool": tool, "pick": p}))
+                        .collect();
+                    let out = serde_json::json!({"task": kind, "task_label": kind.label(), "picks": picks});
+                    println!("{}", serde_json::to_string_pretty(&out)?);
+                } else {
+                    for (i, (tool, p)) in picks.iter().enumerate() {
+                        let note = if p.best_available {
+                            " (closest you have)"
+                        } else {
+                            ""
+                        };
+                        if i == 0 {
+                            println!("{} → {} in {tool}{note}", kind.label(), p.label());
+                        } else {
+                            println!("  Also: {} in {tool}{note}", p.label());
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let machine = load_machine_config(&paths.machine_config).ok();
+            let harnesses = machine
+                .as_ref()
+                .map(|c| c.handoff_harnesses.clone())
+                .unwrap_or_default();
+            let cwd = std::env::current_dir()?;
+            let Some((_, digest)) =
+                samekit::handoff::session_for(&paths.home, &cwd, &harnesses, session.as_deref())?
+            else {
+                println!(
+                    "No session found for this folder in the last 7 days. Run it in a project folder, or pass --session <id> (see `samekit handoff --list`)."
+                );
+                return Ok(());
+            };
+            let gathered =
+                m::gather_with(&paths.home, refresh, digest.harness == Harness::Antigravity);
+            let tools = m::assemble(&gathered);
+            let Some(tool) = tools.iter().find(|t| t.harness == digest.harness) else {
+                println!(
+                    "{} isn't covered by optimize yet.",
+                    digest.harness.display_name()
+                );
+                return Ok(());
+            };
+            let Some(s) = sg::suggest(&digest, tool) else {
+                println!(
+                    "Too little in this {} session to name the task yet.",
+                    digest.harness.display_name()
+                );
+                return Ok(());
+            };
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&tools)?);
-            } else {
-                print!("{}", samekit::optimize::models::render(&tools));
+                println!("{}", serde_json::to_string_pretty(&s)?);
+                return Ok(());
+            }
+            let project = digest
+                .launch_dir
+                .as_deref()
+                .unwrap_or(cwd.as_path())
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            print!("{}", sg::render(&s, &project, why));
+            if let (Some(text), false) = (&s.copy, no_clipboard) {
+                if let samekit::handoff::output::Clipboard::Copied { .. } =
+                    samekit::handoff::output::copy_to_clipboard(text)
+                {
+                    println!("  (copied: {})", text.replace('\n', " then "));
+                }
             }
         }
 

@@ -161,6 +161,7 @@ fn command_lists_models() {
     assert_eq!(json[1]["harness"], "codex");
     assert_eq!(json[1]["models"][0]["rung"]["vendor"], "openai");
 
+    // No session in this empty home: says how to point it at one.
     let plain = run(&["optimize"]);
-    assert!(plain.contains("samekit optimize --models"), "{plain}");
+    assert!(plain.contains("No session found"), "{plain}");
 }

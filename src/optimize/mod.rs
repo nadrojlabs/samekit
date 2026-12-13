@@ -3,4 +3,5 @@
 
 pub mod classify;
 pub mod models;
+pub mod suggest;
 pub mod usage;

@@ -380,6 +380,36 @@ fn continued_session(d: &SessionDigest, root: &Path, home: &Path) -> Option<rend
 
 type Found<'a> = (&'a dyn SessionAdapter, SessionRef);
 
+/// The session to look at for `cwd`: `session` (an id or unique prefix) when given, else the
+/// newest session in the last 7 days that worked on the project around `cwd`. Unlike a
+/// handoff, the session this command runs inside of is included: it's the one to look at.
+pub fn session_for(
+    home: &Path,
+    cwd: &Path,
+    harnesses: &[Harness],
+    session: Option<&str>,
+) -> Result<Option<(SessionRef, SessionDigest)>> {
+    let adapters = adapters::registry(&match session {
+        Some(_) => Vec::new(),
+        None => harnesses.to_vec(),
+    });
+    let found = match session {
+        Some(id) => Some(find_by_id(&adapters, home, id)?),
+        None => {
+            let root = project::project_root(cwd, home).unwrap_or_else(|| cwd.to_path_buf());
+            let since = SystemTime::now()
+                .checked_sub(LOOKBACK)
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            find_session(&adapters, home, &root, since, &Selection::default()).0
+        }
+    };
+    let Some((adapter, sref)) = found else {
+        return Ok(None);
+    };
+    let d = read_digest(adapter, &sref, home)?;
+    Ok(Some((sref, d)))
+}
+
 /// The harnesses to read: the configured ones, narrowed to `from`.
 fn enabled(configured: &[Harness], from: Option<Harness>) -> Vec<Harness> {
     match from {

@@ -209,7 +209,7 @@ fn keywords() -> &'static [(TaskType, Regex)] {
             ),
             (
                 TaskType::StandardBuild,
-                r"add|implement|build|create|write tests?|refactor|migrate|feature|support for",
+                r"add|implement|build|create|write (unit |integration |e2e )?tests?|unit tests?|refactor|migrate|feature|support for",
             ),
             (
                 TaskType::Debug,

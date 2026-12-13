@@ -43,3 +43,17 @@ jobs:
             -framework ServiceManagement \
             -o /tmp/samekit-swift-bin/SameKit \
             macos/Sources/SameKitApp/*.swift
+      - name: Package SameKit.app
+        run: |
+          mkdir -p dist/SameKit.app/Contents/MacOS dist/SameKit.app/Contents/Resources
+          cp macos/Info.plist dist/SameKit.app/Contents/Info.plist
+          cp /tmp/samekit-swift-bin/SameKit dist/SameKit.app/Contents/MacOS/SameKit
+          cp target/release/samekit dist/SameKit.app/Contents/Resources/samekit
+          codesign --force --deep --sign - dist/SameKit.app
+          ditto -c -k --sequesterRsrc --keepParent dist/SameKit.app dist/SameKit-macos-arm64.app.zip
+      # The built app for this commit (Apple Silicon, ad-hoc signed), to try a change before it's merged.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SameKit-macos-arm64-app
+          path: dist/SameKit-macos-arm64.app.zip
+          retention-days: 14

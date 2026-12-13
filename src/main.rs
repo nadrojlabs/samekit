@@ -118,6 +118,16 @@ enum Commands {
         warnings: bool,
     },
 
+    /// Match models, effort and context to each task (suggestions arrive in a later release)
+    Optimize {
+        /// List the models each tool lets you pick, light to heavy, and where that came from
+        #[arg(long)]
+        models: bool,
+        /// With --models: ask Antigravity again instead of using today's cached list
+        #[arg(long, requires = "models")]
+        refresh: bool,
+    },
+
     /// Show where your AI subscriptions' tokens went, by task type, tool and model (local logs, no LLM)
     Usage {
         /// How many days back to look
@@ -593,6 +603,22 @@ fn main() -> Result<()> {
                     no_clipboard,
                     cli.json,
                 )?;
+            }
+        }
+
+        Commands::Optimize { models, refresh } => {
+            if !models {
+                println!(
+                    "Suggestions per task arrive in a later release. For now:\n  samekit optimize --models   models each tool lets you pick\n  samekit usage               where your plan's tokens went"
+                );
+                return Ok(());
+            }
+            let gathered = samekit::optimize::models::gather(&paths.home, refresh);
+            let tools = samekit::optimize::models::assemble(&gathered);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&tools)?);
+            } else {
+                print!("{}", samekit::optimize::models::render(&tools));
             }
         }
 

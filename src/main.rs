@@ -280,6 +280,15 @@ enum OptimizeCommands {
         #[arg(long, default_value = "claude")]
         tool: Harness,
     },
+    /// Show what samekit has learned from your choices and results
+    Learned {
+        /// Count warning signs again now instead of using the last count
+        #[arg(long)]
+        refresh: bool,
+        /// Forget everything learned on this machine
+        #[arg(long, conflicts_with = "refresh")]
+        reset: bool,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -663,6 +672,32 @@ fn main() -> Result<()> {
             action,
         } => {
             use samekit::optimize::{models as m, statusline as sl, suggest as sg};
+            if let Some(OptimizeCommands::Learned { refresh, reset }) = action {
+                use samekit::optimize::learn;
+                if reset {
+                    let p = learn::path(&paths.home);
+                    if p.exists() {
+                        std::fs::remove_file(&p)?;
+                    }
+                    println!("Forgot everything optimize had learned on this machine.");
+                    return Ok(());
+                }
+                let harnesses = load_machine_config(&paths.machine_config)
+                    .map(|c| c.handoff_harnesses)
+                    .unwrap_or_default();
+                let mut h = learn::History::load(&paths.home);
+                if refresh || h.signs_stale(learn::now()) {
+                    h.signs = learn::gather_signs(&paths.home, &harnesses);
+                    h.signs_at = learn::now();
+                    h.save(&paths.home)?;
+                }
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&h)?);
+                } else {
+                    print!("{}", learn::render(&h));
+                }
+                return Ok(());
+            }
             if let Some(OptimizeCommands::Statusline { state, tool }) = action {
                 let path = sl::settings_path(&paths.home, tool)?;
                 let name = tool.display_name();
@@ -709,11 +744,14 @@ fn main() -> Result<()> {
                     .iter()
                     .any(|(_, d)| d.harness == Harness::Antigravity);
                 let tools = m::assemble(&m::gather_with(&paths.home, refresh, agy));
+                let mut history = samekit::optimize::learn::load_fresh(&paths.home, &harnesses);
                 let out: Vec<sg::LiveSuggestion> = sessions
                     .iter()
                     .filter_map(|(sref, d)| {
                         let tool = tools.iter().find(|t| t.harness == d.harness)?;
-                        let s = sg::suggest(d, tool)?;
+                        let s = sg::suggest_with(d, tool, Some(&history));
+                        samekit::optimize::learn::note(&paths.home, &mut history, d, s.as_ref());
+                        let s = s?;
                         let project = d
                             .launch_dir
                             .as_deref()
@@ -802,7 +840,10 @@ fn main() -> Result<()> {
                 );
                 return Ok(());
             };
-            let Some(s) = sg::suggest(&digest, tool) else {
+            let mut history = samekit::optimize::learn::load_fresh(&paths.home, &harnesses);
+            let s = sg::suggest_with(&digest, tool, Some(&history));
+            samekit::optimize::learn::note(&paths.home, &mut history, &digest, s.as_ref());
+            let Some(s) = s else {
                 println!(
                     "The recent work in this {} session is too short or too mixed to name one task. Try again after a few more responses.",
                     digest.harness.display_name()
@@ -852,7 +893,12 @@ fn main() -> Result<()> {
                     tool == Harness::Antigravity,
                 ));
                 let t = tools.iter().find(|t| t.harness == tool)?;
-                sl::segment(&sg::suggest(&d, t)?)
+                // Only reads what's learned: counting warning signs is too slow for a
+                // status line, so `samekit optimize` and the menu bar keep them current.
+                let mut history = samekit::optimize::learn::History::load(&paths.home);
+                let s = sg::suggest_with(&d, t, Some(&history));
+                samekit::optimize::learn::note(&paths.home, &mut history, &d, s.as_ref());
+                sl::segment(&s?)
             })();
             let original = sl::run_original(&paths, tool, &input);
             let out = sl::combine(original.as_deref(), segment.as_deref());

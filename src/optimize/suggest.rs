@@ -4,6 +4,7 @@
 //! summary, or delegating light work to a subagent. Suggestions only: nothing is changed.
 
 use super::classify::{classify, label_turns, Classification, Difficulty, TaskType, WINDOW};
+use super::learn::History;
 use super::models::{base_id, rung, AvailableModel, ToolModels, Vendor};
 use crate::handoff::digest::{Msg, SessionDigest};
 use crate::model::Harness;
@@ -121,6 +122,8 @@ pub struct Suggestion {
     pub why: Vec<String>,
     /// Advice beyond this chat, such as a default that lets chats grow very long.
     pub tips: Vec<String>,
+    /// How your past choices and results changed the pick.
+    pub learned: Vec<String>,
 }
 
 /// The model and effort that fit `task` in a tool, among `models`, for `vendor`. Prefers the
@@ -132,6 +135,17 @@ pub fn pick_for(
     difficulty: Difficulty,
     models: &[AvailableModel],
 ) -> Option<Pick> {
+    pick_skipping(vendor, task, difficulty, models, &[])
+}
+
+/// [`pick_for`], passing over the models in `skip` unless nothing else is left.
+pub fn pick_skipping(
+    vendor: Vendor,
+    task: TaskType,
+    difficulty: Difficulty,
+    models: &[AvailableModel],
+    skip: &[String],
+) -> Option<Pick> {
     let (mut want, effort) = wanted(vendor, task);
     let mut effort = effort.to_string();
     if difficulty == Difficulty::Hard {
@@ -141,10 +155,16 @@ pub fn pick_for(
             effort = EFFORTS[(effort_index(&effort) + 1).min(EFFORTS.len() - 1)].to_string();
         }
     }
-    let of_vendor: Vec<&AvailableModel> = models
+    let all_of_vendor: Vec<&AvailableModel> = models
         .iter()
         .filter(|m| m.rung.is_some_and(|r| r.vendor == vendor))
         .collect();
+    let kept: Vec<&AvailableModel> = all_of_vendor
+        .iter()
+        .filter(|m| !skip.contains(&m.id))
+        .copied()
+        .collect();
+    let of_vendor = if kept.is_empty() { all_of_vendor } else { kept };
     let rung_of = |m: &AvailableModel| m.rung.map(|r| r.rung).unwrap_or(0);
     // Newest of a rung first: the model id with the highest version sorts last by id, so
     // prefer ids that sort later within a rung.
@@ -341,6 +361,16 @@ pub fn heavy_on_light(d: &SessionDigest) -> usize {
 
 /// The suggestion for a session in `tool`, or `None` when there's too little to go on.
 pub fn suggest(d: &SessionDigest, tool: &ToolModels) -> Option<Suggestion> {
+    suggest_with(d, tool, None)
+}
+
+/// [`suggest`], adjusted by what samekit has learned: models whose warning signs stand out
+/// for the task are passed over, and a model you keep choosing instead takes the pick.
+pub fn suggest_with(
+    d: &SessionDigest,
+    tool: &ToolModels,
+    history: Option<&History>,
+) -> Option<Suggestion> {
     let class = classify(d)?;
     let now = current(d, &tool.models);
     let vendor = now
@@ -348,7 +378,47 @@ pub fn suggest(d: &SessionDigest, tool: &ToolModels) -> Option<Suggestion> {
         .and_then(|c| rung(&c.model))
         .map(|r| r.vendor)
         .or_else(|| default_vendor(d.harness))?;
-    let pick = pick_for(vendor, class.task, class.difficulty, &tool.models)?;
+    let mut learned = Vec::new();
+    let flags = history
+        .map(|h| h.flagged(d.harness, class.task))
+        .unwrap_or_default();
+    let skip: Vec<String> = flags.iter().map(|f| f.model.clone()).collect();
+    let mut pick = pick_skipping(vendor, class.task, class.difficulty, &tool.models, &skip)?;
+    for f in &flags {
+        if f.model != pick.model {
+            learned.push(format!(
+                "Not suggesting {}: {}",
+                model_name(&f.model),
+                f.reason
+            ));
+        }
+    }
+    if let Some(p) = history.and_then(|h| h.preference(d.harness, class.task, &pick.model)) {
+        let chosen = tool
+            .models
+            .iter()
+            .find(|m| m.id == p.model && !skip.contains(&m.id));
+        if let Some(m) = chosen {
+            learned.push(format!(
+                "You've picked {} over {} for {} {} time{}, so it's the suggestion now.",
+                display_name(m),
+                pick.name,
+                class.task.label().to_lowercase(),
+                p.times,
+                if p.times == 1 { "" } else { "s" }
+            ));
+            let effort = pick
+                .effort
+                .as_deref()
+                .and_then(|e| fit_effort(e, &m.efforts));
+            pick = Pick {
+                model: m.id.clone(),
+                name: display_name(m),
+                effort,
+                best_available: false,
+            };
+        }
+    }
     let context = d.context_tokens.or_else(|| {
         d.turns
             .iter()
@@ -408,6 +478,7 @@ pub fn suggest(d: &SessionDigest, tool: &ToolModels) -> Option<Suggestion> {
         copy: None,
         why: why(&class, context, searches, current_rung, pick_rung),
         tips: tips(d.harness, tool, context),
+        learned,
     };
     instructions(&mut s, tool);
     Some(s)
@@ -786,6 +857,9 @@ pub fn render(s: &Suggestion, project: &str, why: bool) -> String {
     }
     for t in &s.tips {
         out.push_str(&format!("Tip: {t}\n"));
+    }
+    for l in &s.learned {
+        out.push_str(&format!("Learned: {l}\n"));
     }
     if why {
         out.push_str("Why:\n");

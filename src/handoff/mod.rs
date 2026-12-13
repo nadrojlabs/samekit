@@ -12,6 +12,7 @@ pub mod output;
 pub mod project;
 pub mod redact;
 pub mod render;
+pub mod t3;
 
 use crate::model::Harness;
 use adapters::SessionAdapter;

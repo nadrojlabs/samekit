@@ -745,13 +745,18 @@ fn main() -> Result<()> {
                     .any(|(_, d)| d.harness == Harness::Antigravity);
                 let tools = m::assemble(&m::gather_with(&paths.home, refresh, agy));
                 let mut history = samekit::optimize::learn::load_fresh(&paths.home, &harnesses);
+                let t3 = samekit::handoff::t3::T3Index::load(&paths.home);
                 let out: Vec<sg::LiveSuggestion> = sessions
                     .iter()
                     .filter_map(|(sref, d)| {
                         let tool = tools.iter().find(|t| t.harness == d.harness)?;
                         let s = sg::suggest_with(d, tool, Some(&history));
                         samekit::optimize::learn::note(&paths.home, &mut history, d, s.as_ref());
-                        let s = s?;
+                        let mut s = s?;
+                        if let Some(t) = t3.get(d.harness, &d.session_id).filter(|t| t.runs_now(d))
+                        {
+                            sg::in_t3(&mut s, &t.title);
+                        }
                         let project = d
                             .launch_dir
                             .as_deref()
@@ -843,13 +848,19 @@ fn main() -> Result<()> {
             let mut history = samekit::optimize::learn::load_fresh(&paths.home, &harnesses);
             let s = sg::suggest_with(&digest, tool, Some(&history));
             samekit::optimize::learn::note(&paths.home, &mut history, &digest, s.as_ref());
-            let Some(s) = s else {
+            let Some(mut s) = s else {
                 println!(
                     "The recent work in this {} session is too short or too mixed to name one task. Try again after a few more responses.",
                     digest.harness.display_name()
                 );
                 return Ok(());
             };
+            if let Some(t) = samekit::handoff::t3::T3Index::load(&paths.home)
+                .get(digest.harness, &digest.session_id)
+                .filter(|t| t.runs_now(&digest))
+            {
+                sg::in_t3(&mut s, &t.title);
+            }
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
                 return Ok(());

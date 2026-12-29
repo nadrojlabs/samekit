@@ -143,6 +143,7 @@ struct PopoverView: View {
         .foregroundStyle(Color.skText)
         .background(popoverBackground.ignoresSafeArea())
         .onAppear {
+            Task { await appState.checkForUpdate(menuOpen: true) }
             Task {
                 await appState.refreshStatus()
                 await appState.refreshHandoffWarnings()
@@ -1338,7 +1339,7 @@ struct PopoverView: View {
             Spacer()
             if !appState.isUpdating {
                 Button {
-                    appState.availableUpdate = nil
+                    appState.postponeUpdate()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))

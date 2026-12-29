@@ -35,7 +35,7 @@ final class AppState: ObservableObject {
     @Published var lastHandoff: HandoffConfirmation?
     /// The session whose button shows "Copied ✓" for a few seconds.
     @Published var recentlyCopied: String?
-    /// A newer release than this app, from the daily check.
+    /// A newer release than this app, from the regular update checks.
     @Published var availableUpdate: AvailableUpdate?
     @Published var isUpdating = false
     /// Live suggestions from `samekit optimize --live`, dismissed ones included.
@@ -70,6 +70,8 @@ final class AppState: ObservableObject {
     private let bridge = EngineBridge()
     private var warningTimer: Timer?
     private var updateTimer: Timer?
+    private var updateSchedule = UpdateSchedule()
+    private var isCheckingForUpdate = false
 
     init() {
         let saved = UserDefaults.standard.object(forKey: "samekit.autoSync") as? Bool
@@ -88,8 +90,19 @@ final class AppState: ObservableObject {
             await self.refreshSuggestions()
             await self.checkForUpdate()
         }
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
+        updateTimer = Timer.scheduledTimer(withTimeInterval: UpdateSchedule.tick, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
+                await self?.checkForUpdate()
+            }
+        }
+        updateTimer?.tolerance = 60
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(UpdateSchedule.wakeDelay))
                 await self?.checkForUpdate()
             }
         }
@@ -875,11 +888,48 @@ final class AppState: ObservableObject {
         UpdateChecker.homebrewExecutable != nil
     }
 
-    func checkForUpdate() async {
-        // No network or a GitHub hiccup just means no card this time.
-        if let update = try? await UpdateChecker.fetchUpdate() {
+    /// Asks GitHub for a newer release if the last answer is old enough. With the menu open the
+    /// card is enough; otherwise a new version is also announced with a notification.
+    func checkForUpdate(menuOpen: Bool = false) async {
+        let maxAge = menuOpen ? UpdateSchedule.menuMaxAge : UpdateSchedule.backgroundMaxAge
+        guard !isCheckingForUpdate, !isUpdating, updateSchedule.isDue(maxAge: maxAge) else { return }
+        isCheckingForUpdate = true
+        defer { isCheckingForUpdate = false }
+        updateSchedule.started()
+        do {
+            let update = try await UpdateChecker.fetchUpdate()
+            updateSchedule.answered()
+            // An update started meanwhile: leave its card alone.
+            guard !isUpdating else { return }
+            guard let update, !updateSchedule.isPostponed(update.version) else {
+                availableUpdate = nil
+                return
+            }
             availableUpdate = update
+            announceOnce(update, notify: !menuOpen)
+        } catch {
+            // No network or a GitHub hiccup: keep any card and try again at the next tick.
         }
+    }
+
+    func postponeUpdate() {
+        guard let update = availableUpdate else { return }
+        updateSchedule.postpone(update.version)
+        availableUpdate = nil
+    }
+
+    /// One notification per version, and none for a version first seen in the open menu.
+    private func announceOnce(_ update: AvailableUpdate, notify: Bool) {
+        let key = "samekit.updateAnnounced"
+        guard UserDefaults.standard.string(forKey: key) != update.version else { return }
+        UserDefaults.standard.set(update.version, forKey: key)
+        guard notify, Bundle.main.bundleIdentifier != nil else { return }
+        OptimizeNotifications.shared.post(
+            id: "update-\(update.version)",
+            title: "SameKit \(update.version) is available",
+            body: "You have \(UpdateChecker.currentVersion). Click the SameKit icon in the menu bar to update.",
+            copy: nil
+        )
     }
 
     /// Homebrew installs upgrade in place: Homebrew quits this app, replaces it and opens the new
@@ -981,7 +1031,7 @@ final class AppState: ObservableObject {
 }
 
 
-/// Optimize notifications with a Copy button. The delegate copies the command when the
+/// SameKit's notifications. Suggestions get a Copy button. The delegate copies the command when the
 /// button is clicked, and lets banners show while the app is in front.
 final class OptimizeNotifications: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = OptimizeNotifications()

@@ -107,7 +107,7 @@ pub fn import_from_harnesses(
                     continue;
                 }
             }
-            if ignored_set.contains(key.canonical_id().as_str()) {
+            if ignored_set.contains(key.canonical_id().as_str()) || is_built_into_tool(&item) {
                 continue;
             }
             let (canonical_item, extracted) =
@@ -242,8 +242,8 @@ pub fn run_sync(
             for harness in &enabled {
                 if harness_maps
                     .get(harness)
-                    .map(|m| m.contains_key(&key))
-                    .unwrap_or(false)
+                    .and_then(|m| m.get(&key))
+                    .is_some_and(|item| !is_built_into_tool(item))
                 {
                     report.actions.push(SyncAction {
                         item: id.clone(),
@@ -303,6 +303,18 @@ pub fn run_sync(
             if let Some(item) = harness_maps.get(harness).and_then(|m| m.get(&key)) {
                 present_in.insert(*harness, (item.content_hash(), item.clone()));
             }
+        }
+
+        // A server built into one tool's app stays in that tool: never adopt, push, or remove it.
+        // The store copy decides when there is one, so a shared server with the same name still syncs.
+        let built_into_tool = match &store_entry {
+            Some((_, item)) => is_built_into_tool(item),
+            None => present_in
+                .values()
+                .any(|(_, item)| is_built_into_tool(item)),
+        };
+        if built_into_tool {
+            continue;
         }
 
         // Case A: Completely new item discovered in harness(es), never tracked and not in store.
@@ -1177,6 +1189,10 @@ pub fn build_status(paths: &SameKitPaths, secrets: &dyn SecretStore) -> Result<S
         missing_secrets,
         ignored_items: machine.ignored_items,
     })
+}
+
+fn is_built_into_tool(item: &SyncItem) -> bool {
+    matches!(item, SyncItem::Mcp(server) if server.is_built_into_tool())
 }
 
 fn canonicalize_item_from_harness(

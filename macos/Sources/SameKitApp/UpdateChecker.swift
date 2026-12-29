@@ -6,6 +6,47 @@ struct AvailableUpdate: Equatable {
     let releaseURL: URL
 }
 
+/// Decides when to look for a new release and when to show or announce one.
+struct UpdateSchedule {
+    /// How old the last answer may be before the menu, or the background timer, asks again.
+    static let menuMaxAge: TimeInterval = 60 * 60
+    static let backgroundMaxAge: TimeInterval = 3 * 60 * 60
+    /// The timer only asks GitHub when a check is due, so it can tick often. That also retries
+    /// soon after a failed check.
+    static let tick: TimeInterval = 15 * 60
+    /// Wi-Fi is usually not back the moment the Mac wakes.
+    static let wakeDelay: TimeInterval = 15
+    private static let retryAfter: TimeInterval = 60
+    private static let laterLasts: TimeInterval = 24 * 60 * 60
+
+    private var lastAnswer: Date?
+    private var lastAttempt: Date?
+    private var later: (version: String, at: Date)?
+
+    func isDue(maxAge: TimeInterval, now: Date = Date()) -> Bool {
+        Self.passed(Self.retryAfter, since: lastAttempt, now: now)
+            && Self.passed(maxAge, since: lastAnswer, now: now)
+    }
+
+    mutating func started(now: Date = Date()) { lastAttempt = now }
+    mutating func answered(now: Date = Date()) { lastAnswer = now }
+
+    /// "Later" on the update card hides that version for a day.
+    mutating func postpone(_ version: String, now: Date = Date()) { later = (version, now) }
+
+    func isPostponed(_ version: String, now: Date = Date()) -> Bool {
+        guard let later, later.version == version else { return false }
+        return !Self.passed(Self.laterLasts, since: later.at, now: now)
+    }
+
+    /// Dates, not timers, so time asleep counts. A clock moved back counts as passed.
+    private static func passed(_ interval: TimeInterval, since date: Date?, now: Date) -> Bool {
+        guard let date else { return true }
+        let elapsed = now.timeIntervalSince(date)
+        return elapsed < 0 || elapsed >= interval
+    }
+}
+
 /// Checks GitHub for the latest SameKit release and knows how this copy was installed.
 enum UpdateChecker {
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/nadrojlabs/samekit/releases/latest")!
@@ -71,13 +112,16 @@ enum UpdateChecker {
         }
     }
 
-    /// The latest release if it is newer than the running app, otherwise nil.
+    /// The latest release if it is newer than the running app, otherwise nil. Throws when GitHub
+    /// gave no usable answer, so the check is tried again soon.
     static func fetchUpdate() async throws -> AvailableUpdate? {
         var request = URLRequest(url: latestReleaseAPI, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("SameKit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
         let release = try JSONDecoder().decode(Release.self, from: data)
         guard isNewer(release.tagName, than: currentVersion) else { return nil }
         let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName

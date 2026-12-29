@@ -2,6 +2,12 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## Unreleased
+
+### Changed
+
+- **New versions show up sooner:** the menu bar app now looks for a new version every few hours, after your Mac wakes, and when you open the menu, instead of once a day. You also get one notification for each new version. Nothing installs until you click **Update**, and closing the update card hides it for a day.
+
 ## 0.3.3
 
 ### Added

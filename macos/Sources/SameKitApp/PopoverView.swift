@@ -354,6 +354,10 @@ struct PopoverView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
             }
+            Text(suggestionTimes(s))
+                .font(.system(size: 11))
+                .foregroundStyle(Color.skMuted)
+                .fixedSize(horizontal: false, vertical: true)
             Text(s.headline)
                 .font(.system(size: 11))
                 .fixedSize(horizontal: false, vertical: true)
@@ -414,6 +418,29 @@ struct PopoverView: View {
         var parts = [s.project ?? "Unknown project", tool]
         if let current = s.current { parts.append(current.label) }
         return parts.joined(separator: " · ")
+    }
+
+    /// "Suggested today at 2:14 PM · chat active 5 min ago"
+    private func suggestionTimes(_ s: OptimizeSuggestion) -> String {
+        let now = Date()
+        let modified = Date(timeIntervalSince1970: TimeInterval(s.modified))
+        var active = "chat active just now"
+        if now.timeIntervalSince(modified) >= 60 {
+            let rel = RelativeDateTimeFormatter()
+            rel.unitsStyle = .short
+            active = "chat active \(rel.localizedString(for: modified, relativeTo: now))"
+        }
+        guard let seen = appState.suggestionFirstSeen[s.dismissKey] else { return active }
+        let date = Date(timeIntervalSince1970: seen)
+        let day: String
+        if Calendar.current.isDateInToday(date) {
+            day = "today"
+        } else if Calendar.current.isDateInYesterday(date) {
+            day = "yesterday"
+        } else {
+            day = date.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return "Suggested \(day) at \(date.formatted(date: .omitted, time: .shortened)) · \(active)"
     }
 
     /// Height of the area under the tab bar, the same for every tab.

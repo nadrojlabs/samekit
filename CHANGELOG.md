@@ -4,6 +4,10 @@ All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub 
 
 ## Unreleased
 
+### Added
+
+- **Suggestion times:** each suggestion in the menu bar now says when it first appeared and when that chat was last active. The newest suggestion is first.
+
 ### Fixed
 
 - **Tools' built-in MCP servers stay put:** sync and import no longer copy a server that runs from inside an AI tool's own app, such as Codex's `node_repl` in ChatGPT.app, to your other tools. It stays untouched in the tool that set it up. If an earlier version already copied one, those copies aren't removed for you.

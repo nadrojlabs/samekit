@@ -2,6 +2,12 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## Unreleased
+
+### Added
+
+- **Suggestion times:** each suggestion in the menu bar now says when it first appeared and when that chat was last active. The newest suggestion is first.
+
 ## 0.3.2
 
 ### Added

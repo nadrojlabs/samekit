@@ -49,6 +49,9 @@ final class AppState: ObservableObject {
     @Published var autopilotNotice: (project: String, text: String)?
     @Published var dismissedSuggestions: Set<String> =
         Set(UserDefaults.standard.stringArray(forKey: "samekit.optimizeDismissed") ?? [])
+    /// When each live suggestion first appeared, in Unix seconds, by dismiss key.
+    @Published var suggestionFirstSeen: [String: Double] =
+        UserDefaults.standard.dictionary(forKey: "samekit.optimizeFirstSeen") as? [String: Double] ?? [:]
     @Published var usageReport: UsageReport?
     @Published var usageDays = 30
     @Published var isLoadingUsage = false
@@ -121,9 +124,14 @@ final class AppState: ObservableObject {
         return sync + handoffWarnings.count
     }
 
-    /// Suggestions not dismissed for the work they were made for.
+    /// Suggestions not dismissed for the work they were made for, newest first.
     var visibleSuggestions: [OptimizeSuggestion] {
-        optimizeSuggestions.filter { !dismissedSuggestions.contains($0.dismissKey) }
+        optimizeSuggestions
+            .filter { !dismissedSuggestions.contains($0.dismissKey) }
+            .sorted { a, b in
+                (suggestionFirstSeen[a.dismissKey] ?? 0, a.modified, a.id)
+                    > (suggestionFirstSeen[b.dismissKey] ?? 0, b.modified, b.id)
+            }
     }
 
     var menuBarSymbol: String {
@@ -688,6 +696,7 @@ final class AppState: ObservableObject {
         ) else {
             return
         }
+        recordFirstSeen(live)
         self.optimizeSuggestions = live
         notifyNewSuggestions(live)
         // `--live` also runs Autopilot's background re-tune, so read its status after.
@@ -696,6 +705,19 @@ final class AppState: ObservableObject {
         ) {
             self.autopilotProjects = projects
         }
+    }
+
+    /// Keeps the time each suggestion first appeared, and forgets ones that are gone.
+    /// The dismiss key changes with the work, so new advice for the same chat gets a new time.
+    private func recordFirstSeen(_ live: [OptimizeSuggestion]) {
+        let now = Date().timeIntervalSince1970
+        var seen: [String: Double] = [:]
+        for s in live {
+            seen[s.dismissKey] = suggestionFirstSeen[s.dismissKey] ?? now
+        }
+        guard seen != suggestionFirstSeen else { return }
+        suggestionFirstSeen = seen
+        UserDefaults.standard.set(seen, forKey: "samekit.optimizeFirstSeen")
     }
 
     /// Turns Autopilot off for a project; samekit undoes every change it made there.

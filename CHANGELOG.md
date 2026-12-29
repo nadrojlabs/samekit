@@ -2,6 +2,12 @@
 
 All notable changes to samekit. Releases before 0.2.0 are listed on the [GitHub releases page](https://github.com/nadrojlabs/samekit/releases).
 
+## Unreleased
+
+### Fixed
+
+- **Tools' built-in MCP servers stay put:** sync and import no longer copy a server that runs from inside an AI tool's own app, such as Codex's `node_repl` in ChatGPT.app, to your other tools. It stays untouched in the tool that set it up. If an earlier version already copied one, those copies aren't removed for you.
+
 ## 0.3.2
 
 ### Added

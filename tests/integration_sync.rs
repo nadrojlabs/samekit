@@ -1,7 +1,9 @@
 use samekit::config::{load_machine_config, save_machine_config, SameKitPaths};
 use samekit::harnesses;
-use samekit::model::{Harness, ItemKey, ItemKind};
+use samekit::model::{Harness, ItemKey, ItemKind, SyncItem};
 use samekit::secrets::{FileSecretStore, SecretStore};
+use samekit::state::{load_state, save_state, ItemBaseline};
+use samekit::store;
 use samekit::sync::{
     build_status, connect_git_remote, disconnect_git_remote, import_from_harnesses, init_samekit,
     move_all_kind_to_profile, move_item_profile, resolve_conflict, run_sync, set_profile_mode,
@@ -442,6 +444,93 @@ fn skips_non_skill_wrapper_dirs_and_honors_machine_ignore_list() {
     // Ignored MCP remains intact in Claude Code.
     let claude_mcps = harnesses::read_mcps(Harness::Claude, &home).unwrap();
     assert!(claude_mcps.contains_key("obsidian"));
+}
+
+#[test]
+fn servers_built_into_a_tools_app_stay_in_that_tool() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().to_path_buf();
+    setup_all_five_harnesses(&home);
+
+    let codex_config = r#"[mcp_servers.node_repl]
+command = "/Applications/ChatGPT.app/Contents/Resources/bin/node_repl"
+args = []
+env_vars = ["CODEX_ONLY_PIPE"]
+startup_timeout_sec = 120
+
+[mcp_servers.shared_tool]
+command = "shared-tool"
+args = []
+env_vars = ["SHARED_TOOL_TOKEN"]
+
+[mcp_servers.other_app]
+command = "/Applications/Other.app/Contents/MacOS/mcp"
+args = []
+"#;
+    fs::write(home.join(".codex/config.toml"), codex_config).unwrap();
+
+    let paths = SameKitPaths::from_home(home.clone());
+    let secrets = FileSecretStore::new(paths.local_secrets_file.clone());
+    init_samekit(
+        &paths,
+        InitOptions {
+            remote: None,
+            active_profiles: vec!["shared".to_string(), "work".to_string()],
+            default_profile: "shared".to_string(),
+            harnesses: vec![Harness::Claude, Harness::Codex],
+            machine_name: Some("test-mac".to_string()),
+        },
+    )
+    .unwrap();
+
+    // Import and sync both share the ordinary servers and leave the built-in one alone.
+    let imp = import_from_harnesses(&paths, &secrets, Some("shared"), None, true).unwrap();
+    assert!(imp.imported.contains(&"mcp:shared_tool".to_string()));
+    assert!(!imp.imported.contains(&"mcp:node_repl".to_string()));
+
+    let sync = run_sync(&paths, &secrets, false, false).unwrap();
+    assert!(sync.conflicts.is_empty());
+    assert!(!sync.actions.iter().any(|a| a.item == "mcp:node_repl"));
+    let claude = harnesses::read_mcps(Harness::Claude, &home).unwrap();
+    assert!(claude.contains_key("shared_tool"));
+    assert!(claude.contains_key("other_app"));
+    assert!(!claude.contains_key("node_repl"));
+    assert_eq!(
+        fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
+        codex_config
+    );
+
+    // An older version already tracked it. Neither its removal from the store nor turning its
+    // profile off may delete the tool's own copy.
+    for profile in ["shared", "work"] {
+        let mut state = load_state(&paths.state_file).unwrap();
+        state.items.insert(
+            "mcp:node_repl".to_string(),
+            ItemBaseline {
+                profile: profile.to_string(),
+                store_hash: Some("old".to_string()),
+                harness_hashes: Default::default(),
+            },
+        );
+        save_state(&paths.state_file, &state).unwrap();
+        let mut cfg = load_machine_config(&paths.machine_config).unwrap();
+        cfg.active_profiles = vec!["shared".to_string()];
+        save_machine_config(&paths.machine_config, &cfg).unwrap();
+
+        run_sync(&paths, &secrets, false, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
+            codex_config
+        );
+    }
+
+    // A store copy left by an older version on another Mac isn't pushed to this Mac's tools.
+    let node_repl = harnesses::read_mcps(Harness::Codex, &home).unwrap()["node_repl"].clone();
+    let machine = load_machine_config(&paths.machine_config).unwrap();
+    store::write_item_to_profile(&paths, &machine, "shared", &SyncItem::Mcp(node_repl)).unwrap();
+    run_sync(&paths, &secrets, false, false).unwrap();
+    let claude = harnesses::read_mcps(Harness::Claude, &home).unwrap();
+    assert!(!claude.contains_key("node_repl"));
 }
 
 #[test]

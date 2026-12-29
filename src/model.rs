@@ -215,7 +215,31 @@ pub struct McpServer {
     pub transport: McpTransport,
 }
 
+/// App bundles of the AI tools themselves. A server that runs from inside one of these was set up
+/// by that tool for its own use (e.g. Codex's `node_repl` inside ChatGPT.app).
+/// Servers inside other apps are left out on purpose: those are often meant for every tool.
+const AI_TOOL_APP_BUNDLES: [&str; 8] = [
+    "ChatGPT.app",
+    "Codex.app",
+    "Claude.app",
+    "Cursor.app",
+    "Grok Build.app",
+    "Antigravity.app",
+    "Antigravity IDE.app",
+    "Gemini.app",
+];
+
 impl McpServer {
+    /// Whether this server is built into one AI tool's app, so it can't be shared with the others.
+    pub fn is_built_into_tool(&self) -> bool {
+        match &self.transport {
+            McpTransport::Stdio { command, .. } => AI_TOOL_APP_BUNDLES
+                .iter()
+                .any(|app| command.contains(&format!("/{app}/Contents/"))),
+            McpTransport::Http { .. } => false,
+        }
+    }
+
     pub fn is_remote_oauth_candidate(&self) -> bool {
         match &self.transport {
             McpTransport::Http { url, headers } => headers.is_empty() && !is_loopback_url(url),
